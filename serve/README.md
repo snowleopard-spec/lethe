@@ -9,33 +9,8 @@ The port is fixed at **8765**. The installed app is tied to that exact origin.
 
 ## One-time setup (main account)
 
-1. **Review and copy `serve.py`** to a folder the main account owns. Builds never
-   overwrite this copy.
-
-   ```sh
-   mkdir -p ~/Library/Application\ Support/Lethe
-   cp /path/to/lethe/serve/serve.py ~/Library/Application\ Support/Lethe/serve.py
-   less ~/Library/Application\ Support/Lethe/serve.py   # read it: about 40 lines
-   ```
-
-2. **Install the launch agent** so the server starts at login and restarts if it
-   stops. There is no offline cache, so the app needs the server running.
-
-   ```sh
-   sed "s/MAIN_USER/$(whoami)/" /path/to/lethe/serve/com.lethe.serve.plist \
-     > ~/Library/LaunchAgents/com.lethe.serve.plist
-   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.lethe.serve.plist
-   ```
-
-   Check it: `curl -sI http://127.0.0.1:8765/ | head -1` should print `HTTP/1.0 200 OK`.
-   The log is `/tmp/com.lethe.serve.log`.
-
-   The agent stays down until the first publish has happened: `serve.py` refuses to
-   start without `index.html`, and launchd retries every 10 seconds.
-
-3. **Open `http://127.0.0.1:8765`** in Chrome or Edge, then install it as an app:
-   menu ⋮ → *Cast, save and share* → *Install page as app* (Chrome), or
-   *Apps → Install this site as an app* (Edge). In Safari, use *File → Add to Dock*.
+Follow [`SETUP.md`](../SETUP.md) at the top of the repo: a step-by-step walkthrough
+(review and copy `serve.py`, install the launch agent, install the app, first run).
 
 ## Updating
 
@@ -64,11 +39,7 @@ the new version.
 
 ## Uninstall
 
-```sh
-launchctl bootout gui/$(id -u)/com.lethe.serve
-rm ~/Library/LaunchAgents/com.lethe.serve.plist
-rm -r ~/Library/Application\ Support/Lethe
-```
+See the end of [`SETUP.md`](../SETUP.md).
 
 ## Known limits
 
