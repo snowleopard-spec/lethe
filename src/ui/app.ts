@@ -1,0 +1,764 @@
+// The Lethe UI (SPEC §4). Plain TypeScript + DOM.
+
+import { h, s, icon, clear, formatBytes } from './dom';
+import { connect } from '../workers/rpc';
+import type { Engines } from '../pipeline/engines';
+import type { MupdfEngine } from '../engines/mupdf/engine';
+import type { PdfjsEngine } from '../engines/pdfjs';
+import type { PdfiumEngine } from '../engines/pdfium';
+import { openDocument, redactAndVerify } from '../pipeline/run';
+import type { StepId } from '../gate/gate';
+import { ENGINE_NAMES } from '../gate/gate';
+import type { GateResult, Mark, PageInfo, PdfQuad, PdfRect, Word } from '../model/types';
+import type { OpenInfo } from '../engines/mupdf/flatten';
+import { pageQuadToUser, screenRectToUser } from '../model/coords';
+import { quadBBox, quadsIntersect, rectToQuad, transformQuad, normRect } from '../model/geometry';
+
+type Phase = 'empty' | 'opening' | 'password' | 'editing' | 'applying' | 'passed' | 'failed';
+type StepState = 'pending' | 'active' | 'done' | 'failed';
+
+const STEP_LABELS: Record<StepId, string> = {
+  redact: 'Redacting',
+  clean: 'Cleaning',
+  rasterise: 'Making page images',
+  'text-mupdf': 'Checking text · MuPDF',
+  'text-pdfjs': 'Checking text · pdf.js',
+  'text-pdfium': 'Checking text · PDFium',
+  pixels: 'Checking pixels',
+  structure: 'Checking structure',
+  unchanged: 'Checking nothing else changed',
+  visual: 'Checking page images',
+};
+
+const MAX_TRADEOFFS = 'Maximum protection: every page becomes a picture of what is visible.\n• No selectable or searchable text\n• Larger files\n• Not readable by screen readers\n• Small text slightly softer';
+
+/** One set of engine workers per document; terminated (memory and all) when the document closes. */
+class Workers {
+  private constructor(readonly engines: Engines, private workers: Worker[]) {}
+
+  static async start(): Promise<Workers> {
+    const w1 = new Worker(new URL('../workers/mupdf.worker.ts', import.meta.url), { type: 'module', name: 'mupdf' });
+    const w2 = new Worker(new URL('../workers/pdfjs.worker.ts', import.meta.url), { type: 'module', name: 'pdfjs' });
+    const w3 = new Worker(new URL('../workers/pdfium.worker.ts', import.meta.url), { type: 'module', name: 'pdfium' });
+    const [mupdf, pdfjs, pdfium] = await Promise.all([connect<MupdfEngine>(w1), connect<PdfjsEngine>(w2), connect<PdfiumEngine>(w3)]);
+    return new Workers({ mupdf, pdfjs, pdfium }, [w1, w2, w3]);
+  }
+
+  terminate(): void {
+    for (const w of this.workers) w.terminate();
+    this.workers = [];
+  }
+}
+
+type Doc = { name: string; original: Uint8Array; pages: PageInfo[]; info: OpenInfo };
+type Result = { gate: GateResult; output: Uint8Array; name: string };
+
+let idSeq = 0;
+const newId = () => `m${Date.now().toString(36)}${(idSeq++).toString(36)}`;
+
+export class App {
+  private phase: Phase = 'empty';
+  private workers: Workers | null = null;
+  private doc: Doc | null = null;
+  private pendingFile: { name: string; bytes: Uint8Array } | null = null;
+  private passwordError = false;
+  private openError = '';
+  private marks: Mark[] = [];
+  private selected: string | null = null;
+  private tool: 'text' | 'box' = 'text';
+  private page = 0;
+  private zoom = 1;
+  private maximum = false;
+  private dpi: 200 | 300 = 200;
+  private steps = new Map<StepId, StepState>();
+  private result: Result | null = null;
+  private highlight: { page: number; rect: PdfRect } | null = null;
+  private duplicates: Record<string, number> = {};
+  private words = new Map<number, Word[]>();
+  private findStatus = '';
+  private showHelp = false;
+
+  // Elements
+  private fileInput = h('input', { type: 'file', accept: 'application/pdf,.pdf', class: 'sr-only', tabindex: -1, 'aria-hidden': 'true' });
+  private fileNameEl = h('span', { class: 'file-name' });
+  private toolText = h('button', { type: 'button', 'aria-pressed': 'true', title: 'Select text (T)' }, icon('text'), 'Text');
+  private toolBox = h('button', { type: 'button', 'aria-pressed': 'false', title: 'Draw box (B)' }, icon('box'), 'Box');
+  private searchInput = h('input', { type: 'search', placeholder: 'Find & mark all', 'aria-label': 'Find and mark all', autocomplete: 'off', spellcheck: 'false' });
+  private readout = h('span', { class: 'readout num', 'aria-live': 'polite' });
+  private rail = h('nav', { class: 'rail', 'aria-label': 'Pages' });
+  private canvasWrap = h('main', { class: 'canvas-wrap' });
+  private stage = h('div', { class: 'stage' });
+  private panel = h('aside', { class: 'panel', 'aria-label': 'Marks' });
+  private pageEl = h('div', { class: 'page' });
+  private renderCanvas = h('canvas', { class: 'render' });
+  private overlay = s('svg', { class: 'overlay' });
+  private helpEl = h('div', { class: 'help' });
+  private renderToken = 0;
+  private thumbs: HTMLCanvasElement[] = [];
+  private dupTimer = 0;
+
+  constructor(private root: HTMLElement) {}
+
+  mount(): void {
+    const topbar = h('header', { class: 'topbar' },
+      h('div', { class: 'brand' }, h('div', { class: 'logo', 'aria-hidden': 'true' }), h('span', { class: 'brand-name' }, 'Lethe'), h('span', { class: 'brand-sep', 'aria-hidden': 'true' }, '/'), this.fileNameEl),
+      h('div', { class: 'toggle', role: 'group', 'aria-label': 'Tool' }, this.toolText, this.toolBox),
+      h('div', { class: 'top-right' },
+        h('label', { class: 'search' }, icon('search', 14), this.searchInput),
+        this.readout,
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Help and known limits', title: 'Help and known limits', onclick: () => { this.showHelp = true; this.renderHelp(); } }, icon('help', 16)),
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Open a PDF (⌘O)', title: 'Open a PDF (⌘O)', onclick: () => this.fileInput.click() }, icon('open', 16)),
+      ),
+    );
+    this.pageEl.append(this.renderCanvas, this.overlay);
+    this.canvasWrap.append(this.stage);
+    const body = h('div', { class: 'body' }, this.rail, this.canvasWrap, this.panel);
+    this.root.append(h('div', { class: 'app' }, topbar, body, this.fileInput), this.helpEl);
+    this.helpEl.hidden = true;
+
+    this.toolText.addEventListener('click', () => this.setTool('text'));
+    this.toolBox.addEventListener('click', () => this.setTool('box'));
+    this.fileInput.addEventListener('change', () => {
+      const f = this.fileInput.files?.[0];
+      this.fileInput.value = '';
+      if (f) void this.openFile(f);
+    });
+    this.searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); void this.findAndMark(this.searchInput.value); }
+      if (e.key === 'Escape') { this.searchInput.value = ''; this.findStatus = ''; this.renderTop(); this.searchInput.blur(); }
+    });
+    this.wirePointer();
+    this.wireDrop();
+    window.addEventListener('keydown', (e) => this.onKey(e));
+    window.addEventListener('resize', () => { if (this.doc) void this.renderPage(); });
+    this.render();
+  }
+
+  // ---------- state helpers ----------
+
+  private get editable(): boolean { return this.phase === 'editing'; }
+
+  private setTool(t: 'text' | 'box'): void {
+    this.tool = t;
+    this.renderTop();
+    this.pageEl.classList.toggle('tool-text', t === 'text');
+    this.pageEl.classList.toggle('tool-box', t === 'box');
+  }
+
+  private marksChanged(): void {
+    this.result = null;
+    this.render();
+    window.clearTimeout(this.dupTimer);
+    this.dupTimer = window.setTimeout(() => void this.refreshDuplicates(), 250);
+  }
+
+  private async refreshDuplicates(): Promise<void> {
+    if (!this.workers || !this.doc) return;
+    const marks = this.marks.slice();
+    try {
+      const d = await this.workers.engines.mupdf.unmarkedDuplicates('working', marks);
+      if (marks.length === this.marks.length) { this.duplicates = d; this.renderPanel(); }
+    } catch { /* non-essential */ }
+  }
+
+  private cssScale(): number {
+    if (!this.doc) return 1;
+    const info = this.doc.pages[this.page];
+    const avail = Math.max(200, this.canvasWrap.clientWidth - 48);
+    return (Math.min(600, avail) / info.width) * this.zoom;
+  }
+
+  // ---------- open / close ----------
+
+  private closeDocument(): void {
+    this.workers?.terminate();
+    this.workers = null;
+    this.doc = null;
+    this.marks = [];
+    this.selected = null;
+    this.result = null;
+    this.highlight = null;
+    this.duplicates = {};
+    this.words.clear();
+    this.thumbs = [];
+    this.steps.clear();
+    this.page = 0;
+    this.zoom = 1;
+    this.maximum = false; // not persisted (§4.4)
+    this.dpi = 200;
+    this.findStatus = '';
+    this.searchInput.value = '';
+    const ctx = this.renderCanvas.getContext('2d');
+    ctx?.clearRect(0, 0, this.renderCanvas.width, this.renderCanvas.height);
+  }
+
+  async openFile(file: File): Promise<void> {
+    if (this.phase === 'applying') return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    this.closeDocument();
+    this.pendingFile = { name: file.name, bytes };
+    await this.tryOpen();
+  }
+
+  private async tryOpen(password?: string): Promise<void> {
+    const f = this.pendingFile;
+    if (!f) return;
+    this.phase = 'opening';
+    this.openError = '';
+    this.render();
+    try {
+      this.workers ??= await Workers.start();
+      const r = await openDocument(this.workers.engines, f.bytes, password);
+      if (!r.ok) {
+        this.passwordError = password !== undefined;
+        this.phase = 'password';
+        this.render();
+        return;
+      }
+      const pages = await this.workers.engines.mupdf.pageInfos('working');
+      if (!pages.length) throw new Error('This PDF has no pages.');
+      this.doc = { name: f.name, original: f.bytes, pages, info: r.info };
+      this.pendingFile = null;
+      this.passwordError = false;
+      this.phase = 'editing';
+      this.render();
+      void this.renderThumbs();
+    } catch (e) {
+      this.closeDocument();
+      this.pendingFile = null;
+      this.phase = 'empty';
+      this.openError = `Could not open this file: ${e instanceof Error ? e.message : String(e)}`;
+      this.render();
+    }
+  }
+
+  // ---------- marking ----------
+
+  private async pageWords(page: number): Promise<Word[]> {
+    let w = this.words.get(page);
+    if (!w) {
+      w = await this.workers!.engines.mupdf.words('working', page);
+      this.words.set(page, w);
+    }
+    return w;
+  }
+
+  private markFromWords(page: number, words: Word[]): Extract<Mark, { kind: 'text' }> | null {
+    if (!words.length || !this.doc) return null;
+    const info = this.doc.pages[page];
+    const quads: PdfQuad[] = [];
+    const lines: string[] = [];
+    let start = 0;
+    for (let i = 1; i <= words.length; i++) {
+      if (i === words.length || words[i].line !== words[start].line) {
+        const a = words[start].quad, b = words[i - 1].quad;
+        quads.push(pageQuadToUser(info, [a[0], a[1], b[2], b[3], a[4], a[5], b[6], b[7]]));
+        lines.push(words.slice(start, i).map((w) => w.text).join(' '));
+        start = i;
+      }
+    }
+    return { id: newId(), kind: 'text', page, quads, text: lines.join(' ') };
+  }
+
+  /** Page-space quads of a mark, for overlap tests and drawing. */
+  private markPageQuads(m: Mark): PdfQuad[] {
+    const t = this.doc!.pages[m.page].transform;
+    return m.kind === 'text' ? m.quads.map((q) => transformQuad(t, q)) : [transformQuad(t, rectToQuad(normRect(m.rect)))];
+  }
+
+  private overlapsExisting(page: number, quads: PdfQuad[]): boolean {
+    const t = this.doc!.pages[page].transform;
+    const pq = quads.map((q) => transformQuad(t, q));
+    return this.marks.some((m) => m.page === page && this.markPageQuads(m).some((a) => pq.some((b) => quadsIntersect(a, b))));
+  }
+
+  private async findAndMark(term: string): Promise<void> {
+    if (!this.editable || !this.workers || !term.trim()) return;
+    const hits = await this.workers.engines.mupdf.findAll('working', term);
+    let added = 0;
+    for (const hit of hits) {
+      if (this.overlapsExisting(hit.page, hit.quads)) continue;
+      this.marks.push({ id: newId(), kind: 'text', page: hit.page, quads: hit.quads, text: hit.text });
+      added++;
+    }
+    this.findStatus = hits.length ? `${added} marked` : 'No matches';
+    if (added) {
+      const first = this.marks[this.marks.length - added];
+      this.selected = first.id;
+      if (first.page !== this.page) { this.page = first.page; void this.renderPage(); }
+    }
+    this.marksChanged();
+  }
+
+  private async markAllLike(m: Mark): Promise<void> {
+    if (m.kind !== 'text') return;
+    await this.findAndMark(m.text);
+  }
+
+  private removeMark(id: string): void {
+    this.marks = this.marks.filter((m) => m.id !== id);
+    if (this.selected === id) this.selected = null;
+    this.marksChanged();
+  }
+
+  private selectMark(id: string): void {
+    const m = this.marks.find((x) => x.id === id);
+    if (!m) return;
+    this.selected = id;
+    if (m.page !== this.page) { this.page = m.page; void this.renderPage(); }
+    this.render();
+  }
+
+  // ---------- pointer interaction ----------
+
+  private toPage(e: PointerEvent): [number, number] {
+    const r = this.pageEl.getBoundingClientRect();
+    const k = this.cssScale();
+    return [(e.clientX - r.left) / k, (e.clientY - r.top) / k];
+  }
+
+  private wirePointer(): void {
+    let drag: { kind: 'text'; anchor: number; current: number; words: Word[] } | { kind: 'box'; x0: number; y0: number; x1: number; y1: number } | null = null;
+    const hit = (words: Word[], x: number, y: number): number => {
+      let best = -1, bestD = 14 / this.cssScale() + 6;
+      words.forEach((w, i) => {
+        const b = quadBBox(w.quad);
+        const dx = x < b.x0 ? b.x0 - x : x > b.x1 ? x - b.x1 : 0;
+        const dy = y < b.y0 ? b.y0 - y : y > b.y1 ? y - b.y1 : 0;
+        const d = Math.hypot(dx, dy * 1.5);
+        if (d < bestD) { bestD = d; best = i; }
+      });
+      return best;
+    };
+    this.pageEl.addEventListener('pointerdown', async (e) => {
+      if (!this.editable || e.button !== 0) return;
+      const target = e.target as Element;
+      const markId = target.closest?.('[data-mark]')?.getAttribute('data-mark');
+      const [x, y] = this.toPage(e);
+      if (this.tool === 'text') {
+        const words = await this.pageWords(this.page);
+        const i = hit(words, x, y);
+        if (i < 0) {
+          if (markId) this.selectMark(markId);
+          return;
+        }
+        drag = { kind: 'text', anchor: i, current: i, words };
+      } else {
+        drag = { kind: 'box', x0: x, y0: y, x1: x, y1: y };
+      }
+      this.pageEl.setPointerCapture(e.pointerId);
+      this.drawOverlay(drag);
+    });
+    this.pageEl.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const [x, y] = this.toPage(e);
+      if (drag.kind === 'text') {
+        const i = hit(drag.words, x, y);
+        if (i >= 0) drag.current = i;
+      } else {
+        drag.x1 = x;
+        drag.y1 = y;
+      }
+      this.drawOverlay(drag);
+    });
+    const end = () => {
+      const d = drag;
+      drag = null;
+      if (!d || !this.doc) return;
+      if (d.kind === 'text') {
+        const [a, b] = [Math.min(d.anchor, d.current), Math.max(d.anchor, d.current)];
+        const words = d.words.slice(a, b + 1);
+        const m = this.markFromWords(this.page, words);
+        if (m && !this.overlapsExisting(m.page, m.quads)) { this.marks.push(m); this.selected = m.id; }
+      } else {
+        const k = this.cssScale();
+        const r = normRect({ x0: d.x0, y0: d.y0, x1: d.x1, y1: d.y1 });
+        if (r.x1 - r.x0 >= 3 / k && r.y1 - r.y0 >= 3 / k) {
+          const rect = screenRectToUser(this.doc.pages[this.page], 1, r);
+          const m: Mark = { id: newId(), kind: 'area', page: this.page, rect };
+          this.marks.push(m);
+          this.selected = m.id;
+        }
+      }
+      this.marksChanged();
+    };
+    this.pageEl.addEventListener('pointerup', end);
+    this.pageEl.addEventListener('pointercancel', () => { drag = null; this.drawOverlay(null); });
+  }
+
+  private wireDrop(): void {
+    const over = (on: boolean) => this.canvasWrap.querySelector('.dropzone')?.classList.toggle('over', on);
+    window.addEventListener('dragover', (e) => { e.preventDefault(); over(true); });
+    window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) over(false); });
+    window.addEventListener('drop', (e) => {
+      e.preventDefault();
+      over(false);
+      const f = e.dataTransfer?.files?.[0];
+      if (f) void this.openFile(f);
+    });
+  }
+
+  private onKey(e: KeyboardEvent): void {
+    const mod = e.metaKey || e.ctrlKey;
+    const typing = (e.target as HTMLElement)?.tagName === 'INPUT';
+    if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); this.fileInput.click(); return; }
+    if (this.showHelp && e.key === 'Escape') { this.showHelp = false; this.renderHelp(); return; }
+    if (!this.doc || typing) return;
+    if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); this.setZoom(this.zoom * 1.25); return; }
+    if (mod && e.key === '-') { e.preventDefault(); this.setZoom(this.zoom / 1.25); return; }
+    if (mod && e.key === '0') { e.preventDefault(); this.setZoom(1); return; }
+    if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); this.searchInput.focus(); return; }
+    if (mod) return;
+    if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === 'ArrowDown') { e.preventDefault(); this.goto(this.page + 1); }
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp' || e.key === 'ArrowUp') { e.preventDefault(); this.goto(this.page - 1); }
+    else if (e.key === 't' && this.editable) this.setTool('text');
+    else if (e.key === 'b' && this.editable) this.setTool('box');
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && this.editable && this.selected) { e.preventDefault(); this.removeMark(this.selected); }
+    else if (e.key === 'Escape') { this.selected = null; this.highlight = null; this.render(); }
+  }
+
+  private setZoom(z: number): void {
+    this.zoom = Math.min(4, Math.max(0.25, z));
+    void this.renderPage();
+    this.renderTop();
+  }
+
+  private goto(p: number): void {
+    if (!this.doc) return;
+    const n = Math.min(this.doc.pages.length - 1, Math.max(0, p));
+    if (n === this.page) return;
+    this.page = n;
+    void this.renderPage();
+    this.renderTop();
+    this.renderRail();
+  }
+
+  // ---------- apply ----------
+
+  private async apply(): Promise<void> {
+    if (!this.workers || !this.doc || !this.marks.length || this.phase !== 'editing') return;
+    this.phase = 'applying';
+    this.highlight = null;
+    this.result = null;
+    const order: StepId[] = this.maximum
+      ? ['redact', 'clean', 'rasterise', 'text-mupdf', 'text-pdfjs', 'text-pdfium', 'pixels', 'structure', 'unchanged', 'visual']
+      : ['redact', 'clean', 'text-mupdf', 'text-pdfjs', 'text-pdfium', 'pixels', 'structure', 'unchanged'];
+    this.steps = new Map(order.map((sid) => [sid, 'pending' as StepState]));
+    this.render();
+    try {
+      const r = await redactAndVerify(this.workers.engines, this.marks.slice(), { mode: this.maximum ? 'maximum' : 'normal', dpi: this.dpi }, (ev) => {
+        this.steps.set(ev.step, ev.state);
+        this.renderPanel();
+      });
+      const base = this.doc.name.replace(/\.pdf$/i, '');
+      this.result = { gate: r.gate, output: r.output, name: `${base}_redacted${this.maximum ? '_max' : ''}.pdf` };
+      this.phase = r.gate.passed ? 'passed' : 'failed';
+    } catch (e) {
+      this.result = {
+        gate: { passed: false, mode: this.maximum ? 'maximum' : 'normal', perMarkCoverage: {}, checks: [{ id: 'C', name: 'Pipeline', passed: false, summary: 'Stopped', details: [{ message: `Redaction stopped: ${e instanceof Error ? e.message : String(e)}` }] }] },
+        output: new Uint8Array(0),
+        name: '',
+      };
+      this.phase = 'failed';
+    }
+    this.render();
+  }
+
+  private download(): void {
+    const r = this.result;
+    if (!r || !r.gate.passed || this.phase !== 'passed') return; // never without a pass
+    const url = URL.createObjectURL(new Blob([r.output.slice().buffer], { type: 'application/pdf' }));
+    const a = h('a', { href: url, download: r.name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }
+
+  private backToEditing(): void {
+    this.phase = 'editing';
+    this.result = null;
+    this.highlight = null;
+    this.steps.clear();
+    this.render();
+  }
+
+  // ---------- rendering ----------
+
+  private render(): void {
+    this.renderTop();
+    this.renderRail();
+    this.renderCanvasArea();
+    this.renderPanel();
+    this.renderHelp();
+  }
+
+  private renderTop(): void {
+    this.fileNameEl.textContent = this.doc?.name ?? this.pendingFile?.name ?? '';
+    const enabled = this.editable;
+    this.toolText.disabled = !enabled;
+    this.toolBox.disabled = !enabled;
+    this.searchInput.disabled = !enabled;
+    this.toolText.setAttribute('aria-pressed', String(this.tool === 'text'));
+    this.toolBox.setAttribute('aria-pressed', String(this.tool === 'box'));
+    this.readout.textContent = this.doc
+      ? `${this.findStatus ? this.findStatus + ' · ' : ''}${this.page + 1} / ${this.doc.pages.length} · ${Math.round(this.zoom * 100)}%`
+      : '';
+  }
+
+  private renderRail(): void {
+    clear(this.rail);
+    if (!this.doc) return;
+    this.doc.pages.forEach((info, i) => {
+      const count = this.marks.filter((m) => m.page === i).length;
+      let c = this.thumbs[i];
+      if (!c) { c = h('canvas', { width: 1, height: 1 }); this.thumbs[i] = c; }
+      const label = `Page ${i + 1}${count ? `, ${count} mark${count > 1 ? 's' : ''}` : ''}`;
+      const btn = h('button', { type: 'button', class: `thumb${count ? ' has-marks' : ''}`, 'aria-label': label, title: label, 'aria-current': i === this.page ? 'page' : undefined, onclick: () => this.goto(i) },
+        c,
+        count ? h('span', { class: 'badge', 'aria-hidden': 'true' }, count) : null,
+      );
+      void info;
+      this.rail.append(btn);
+    });
+  }
+
+  private async renderThumbs(): Promise<void> {
+    const doc = this.doc, workers = this.workers;
+    if (!doc || !workers) return;
+    for (let i = 0; i < doc.pages.length; i++) {
+      if (this.doc !== doc) return;
+      const info = doc.pages[i];
+      const scale = Math.min(52 / info.width, 68 / info.height) * Math.min(2, window.devicePixelRatio || 1);
+      try {
+        const r = await workers.engines.mupdf.render('working', i, scale);
+        if (this.doc !== doc) return;
+        const c = this.thumbs[i] ?? h('canvas');
+        c.width = r.width;
+        c.height = r.height;
+        c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(r.rgba), r.width, r.height), 0, 0);
+        this.thumbs[i] = c;
+      } catch { /* a page that will not render shows as blank paper */ }
+    }
+    this.renderRail();
+  }
+
+  private renderCanvasArea(): void {
+    clear(this.stage);
+    if (this.phase === 'empty' || (this.phase === 'opening' && !this.doc)) {
+      const zone = h('button', { type: 'button', class: 'dropzone', onclick: () => this.fileInput.click() },
+        h('span', { class: 'big' }, this.phase === 'opening' ? 'Opening…' : 'Drop a PDF here, or press ⌘O'),
+        h('span', { class: 'hint' }, 'Nothing on it leaves the laptop.'),
+        this.openError ? h('span', { class: 'error-text' }, this.openError) : null,
+      );
+      this.stage.append(zone);
+      return;
+    }
+    if (this.phase === 'password') {
+      const input = h('input', { type: 'password', class: 'field', 'aria-label': 'Password', autocomplete: 'off' });
+      const submit = () => void this.tryOpen(input.value);
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+      this.stage.append(h('form', { class: 'dialog', onsubmit: (e: Event) => { e.preventDefault(); submit(); } },
+        h('h2', {}, 'This PDF is password-protected'),
+        h('p', {}, 'Enter its password to open it. The redacted copy is saved without a password.'),
+        input,
+        this.passwordError ? h('span', { class: 'error-text', role: 'alert' }, 'That password did not open the file.') : null,
+        h('button', { type: 'submit', class: 'primary' }, 'Open'),
+      ));
+      queueMicrotask(() => input.focus());
+      return;
+    }
+    this.stage.append(this.pageEl);
+    this.setTool(this.tool);
+    void this.renderPage();
+  }
+
+  private async renderPage(): Promise<void> {
+    if (!this.doc || !this.workers) return;
+    const info = this.doc.pages[this.page];
+    const k = this.cssScale();
+    const dpr = window.devicePixelRatio || 1;
+    this.pageEl.style.width = `${info.width * k}px`;
+    this.pageEl.style.height = `${info.height * k}px`;
+    this.overlay.setAttribute('viewBox', `0 0 ${info.width} ${info.height}`);
+    this.drawOverlay(null);
+    const token = ++this.renderToken;
+    const r = await this.workers.engines.mupdf.render('working', this.page, k * dpr);
+    if (token !== this.renderToken) return;
+    this.renderCanvas.width = r.width;
+    this.renderCanvas.height = r.height;
+    this.renderCanvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(r.rgba), r.width, r.height), 0, 0);
+  }
+
+  private drawOverlay(drag: { kind: 'text'; anchor: number; current: number; words: Word[] } | { kind: 'box'; x0: number; y0: number; x1: number; y1: number } | null): void {
+    clear(this.overlay);
+    if (!this.doc) return;
+    this.pageEl.classList.toggle('applying', this.phase === 'applying');
+    this.pageEl.classList.toggle('done', this.phase === 'passed');
+    const pts = (q: PdfQuad) => `${q[0]},${q[1]} ${q[2]},${q[3]} ${q[6]},${q[7]} ${q[4]},${q[5]}`;
+    const k = this.cssScale();
+    for (const m of this.marks.filter((x) => x.page === this.page)) {
+      const g = s('g', { class: `mk${m.id === this.selected ? ' selected' : ''}`, 'data-mark': m.id });
+      for (const q of this.markPageQuads(m)) {
+        if (m.kind === 'text') {
+          g.append(s('polygon', { class: 'mk-text', points: pts(q) }));
+          g.append(s('line', { class: 'mk-under', x1: q[4], y1: q[5], x2: q[6], y2: q[7], 'stroke-width': 2 / k }));
+        } else {
+          g.append(s('polygon', { class: 'mk-area', points: pts(q), 'stroke-width': 1.5 / k, 'stroke-dasharray': `${5 / k} ${4 / k}` }));
+        }
+      }
+      this.overlay.append(g);
+    }
+    if (drag?.kind === 'text') {
+      const [a, b] = [Math.min(drag.anchor, drag.current), Math.max(drag.anchor, drag.current)];
+      for (const w of drag.words.slice(a, b + 1)) this.overlay.append(s('polygon', { class: 'sel-preview', points: pts(w.quad) }));
+    } else if (drag?.kind === 'box') {
+      const r = normRect(drag);
+      this.overlay.append(s('rect', { class: 'box-preview', x: r.x0, y: r.y0, width: r.x1 - r.x0, height: r.y1 - r.y0, 'stroke-width': 1.5 / k, 'stroke-dasharray': `${5 / k} ${4 / k}` }));
+    }
+    if (this.highlight && this.highlight.page === this.page) {
+      const r = this.highlight.rect;
+      this.overlay.append(s('rect', { class: 'fail-outline', x: r.x0 - 3 / k, y: r.y0 - 3 / k, width: r.x1 - r.x0 + 6 / k, height: r.y1 - r.y0 + 6 / k, 'stroke-width': 2 / k, rx: 2 / k }));
+    }
+  }
+
+  private renderPanel(): void {
+    clear(this.panel);
+    if (this.doc) this.drawOverlay(null);
+    if (this.phase === 'passed' || this.phase === 'failed') return this.renderReport();
+
+    const count = this.marks.length;
+    this.panel.append(h('div', { class: 'panel-head' }, h('h2', {}, 'Marks'), h('span', { class: 'count num' }, count)));
+    const scroll = h('div', { class: 'panel-scroll' });
+    if (this.doc?.info.signed) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14), 'This PDF is digitally signed. Redacting removes the signatures and they will no longer be valid.'));
+    if (this.doc?.info.encrypted) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('lock', 14), 'Password-protected original. The redacted copy is saved without a password.'));
+    if (this.doc && this.doc.info.hiddenContentRemoved > 0) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14), `Content in hidden layers was found and is removed (${this.doc.info.hiddenContentRemoved} item${this.doc.info.hiddenContentRemoved > 1 ? 's' : ''}).`));
+    if (!count) scroll.append(h('p', { class: 'empty-list' }, this.doc ? (this.tool === 'text' ? 'Drag across words to mark them, draw a box, or use Find & mark all.' : 'Drag a box over anything to remove it: text, pictures, signatures.') : 'Open a PDF to start.'));
+    const list = h('ul', { class: 'marks' });
+    for (const m of this.marks) {
+      const sel = m.id === this.selected;
+      const dup = m.kind === 'text' ? this.duplicates[m.id] ?? 0 : 0;
+      list.append(h('li', { class: `mark-row${sel ? ' selected' : ''}` },
+        h('div', { class: 'mark-head' },
+          h('button', { type: 'button', class: 'mark-main', 'aria-current': sel ? 'true' : undefined, onclick: () => this.selectMark(m.id) },
+            h('span', { class: `dot${m.kind === 'area' ? ' area' : ''}`, 'aria-hidden': 'true' }),
+            h('span', { class: `mark-text${m.kind === 'area' ? ' area' : ''}` }, m.kind === 'text' ? m.text : 'Area'),
+            h('span', { class: 'mark-page' }, `p${m.page + 1}`),
+          ),
+          this.editable ? h('button', { type: 'button', class: 'icon-btn mark-remove', 'aria-label': `Remove mark: ${m.kind === 'text' ? m.text : 'area'}`, title: 'Remove mark', onclick: () => this.removeMark(m.id) }, icon('x', 14)) : null,
+        ),
+        dup > 0 && this.editable ? h('div', { class: 'dup' }, `Also appears ${dup} time${dup > 1 ? 's' : ''} unmarked: `, h('button', { type: 'button', class: 'link', onclick: () => void this.markAllLike(m) }, 'Mark all?')) : null,
+      ));
+    }
+    scroll.append(list);
+    this.panel.append(scroll);
+
+    const foot = h('div', { class: 'panel-foot' });
+    if (this.phase === 'applying') {
+      const ul = h('ul', { class: 'steps', 'aria-live': 'polite' });
+      for (const [sid, st] of this.steps) {
+        ul.append(h('li', { class: `step ${st}` },
+          h('span', { class: 'st' }, st === 'active' ? h('span', { class: 'spinner', 'aria-hidden': 'true' }) : st === 'done' ? icon('check', 14) : st === 'failed' ? icon('x', 14) : h('span', { class: 'pending-dot' })),
+          STEP_LABELS[sid],
+        ));
+      }
+      foot.append(ul);
+    } else {
+      const sw = h('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(this.maximum), 'aria-label': 'Maximum protection', disabled: !this.editable, onclick: () => { this.maximum = !this.maximum; this.renderPanel(); } });
+      foot.append(h('div', { class: 'switch-row', title: MAX_TRADEOFFS, onclick: (e: Event) => { if (e.target !== sw && this.editable) sw.click(); } },
+        h('span', {}, 'Maximum protection: pages become images', h('span', { class: 'helper' }, this.maximum ? `Text won't be selectable or searchable. Larger file. ${this.dpi} DPI.` : "Text won't be selectable or searchable. Larger file.")),
+        sw,
+      ));
+      if (this.maximum) {
+        const opt = (d: 200 | 300, label: string) => h('button', { type: 'button', 'aria-pressed': String(this.dpi === d), onclick: () => { this.dpi = d; this.renderPanel(); } }, label);
+        foot.append(h('div', { class: 'dpi', role: 'group', 'aria-label': 'Image resolution' }, opt(200, '200 DPI'), opt(300, '300 DPI')));
+      }
+      foot.append(h('button', { type: 'button', class: 'primary', disabled: !this.editable || !count, onclick: () => void this.apply() }, 'Redact & verify'));
+      foot.append(h('div', { class: 'foot-note' }, 'Original stays untouched'));
+    }
+    this.panel.append(foot);
+  }
+
+  private renderReport(): void {
+    const r = this.result!;
+    const passed = this.phase === 'passed';
+    this.panel.append(h('div', { class: 'panel-head' },
+      h('h2', { class: passed ? 'ok' : 'bad' }, passed ? icon('check', 15) : icon('x', 15), passed ? 'Verified' : 'Not saved'),
+    ));
+    const scroll = h('div', { class: 'panel-scroll' });
+    if (passed) {
+      const ul = h('ul', { class: 'checks' });
+      for (const c of r.gate.checks) {
+        ul.append(h('li', { class: 'check ok' }, h('span', { class: 'ci' }, icon('check', 15)), h('span', {}, c.summary)));
+        if (c.id === 'A' && r.gate.mode === 'normal') {
+          const cov = h('div', { class: 'cov' });
+          for (const m of this.marks) {
+            const engines = r.gate.perMarkCoverage[m.id] ?? [];
+            cov.append(h('div', {}, h('span', {}, m.kind === 'text' ? m.text : `Area, p${m.page + 1}`), ' · ', engines.length ? engines.map((e) => ENGINE_NAMES[e]).join(', ') : 'pixel check only'));
+          }
+          ul.append(cov);
+        }
+      }
+      scroll.append(ul);
+      scroll.append(h('div', { class: 'out-file' },
+        h('strong', {}, r.name),
+        r.gate.mode === 'maximum' ? h('span', {}, 'Maximum mode: pages saved as images') : null,
+        h('span', { class: 'num' }, formatBytes(r.output.length)),
+      ));
+    } else {
+      for (const c of r.gate.checks.filter((x) => !x.passed)) {
+        for (const d of c.details) {
+          const meta = [`Check ${c.id} · ${c.name}`, d.page !== undefined ? `page ${d.page + 1}` : '', d.engine ? ENGINE_NAMES[d.engine] : ''].filter(Boolean).join(' · ');
+          scroll.append(h('button', { type: 'button', class: 'failure', onclick: () => this.showFailure(d.page, d.region) },
+            h('span', { class: 'ci' }, icon('x', 15)),
+            h('span', {}, d.message, h('span', { class: 'meta' }, meta)),
+          ));
+        }
+      }
+      const ok = r.gate.checks.filter((x) => x.passed);
+      if (ok.length) {
+        const ul = h('ul', { class: 'checks' });
+        for (const c of ok) ul.append(h('li', { class: 'check ok' }, h('span', { class: 'ci' }, icon('check', 15)), h('span', {}, c.summary)));
+        scroll.append(ul);
+      }
+    }
+    this.panel.append(scroll);
+    const foot = h('div', { class: 'panel-foot' });
+    if (passed) {
+      foot.append(h('button', { type: 'button', class: 'primary light', onclick: () => this.download() }, icon('download', 16), 'Download'));
+      foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => this.backToEditing() }, icon('back', 15), 'Back to editing'));
+    } else {
+      foot.append(h('button', { type: 'button', class: 'primary', onclick: () => this.backToEditing() }, icon('back', 16), 'Back to editing'));
+    }
+    foot.append(h('div', { class: 'foot-note' }, 'Original stays untouched'));
+    this.panel.append(foot);
+  }
+
+  private showFailure(page: number | undefined, region: PdfRect | undefined): void {
+    if (page === undefined) return;
+    this.highlight = region ? { page, rect: region } : null;
+    if (page !== this.page) { this.page = page; void this.renderPage(); this.renderTop(); this.renderRail(); }
+    this.drawOverlay(null);
+  }
+
+  private renderHelp(): void {
+    clear(this.helpEl);
+    this.helpEl.hidden = !this.showHelp;
+    if (!this.showHelp) return;
+    const close = h('button', { type: 'button', class: 'secondary', onclick: () => { this.showHelp = false; this.renderHelp(); } }, 'Close');
+    this.helpEl.append(h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Help and known limits' },
+      h('h2', {}, 'How Lethe works'),
+      h('p', {}, 'Marked text, image pixels and drawings are deleted from the file, not covered. Before you can download, the app proves it: three independent PDF engines search for the marked text, the pixels under each mark are checked, the file structure is checked for leftovers, and the rest of the document is checked for unintended changes. Nothing leaves this laptop.'),
+      h('h2', {}, 'Known limits'),
+      h('ul', {},
+        h('li', {}, 'Box size and position are visible. A black box shows roughly how long the removed text was and where it sat.'),
+        h('li', {}, 'Only marked content is removed. Anything visible that you did not mark stays, in both modes.'),
+        h('li', {}, 'Simple shapes under a mark (straight lines and rectangles, such as table borders) stay in the file in normal mode. They carry no content. Complex drawings are removed or block the download.'),
+        h('li', {}, 'A font shared between removed and kept text stays in the file and can still contain letter shapes for characters that no longer appear. This reveals at most which letters the document used, not the words. Maximum mode removes it.'),
+        h('li', {}, 'Maximum mode loses selectable text and accessibility, and makes larger files.'),
+      ),
+      close,
+    ));
+    queueMicrotask(() => close.focus());
+  }
+}

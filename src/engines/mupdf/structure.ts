@@ -1,0 +1,335 @@
+// Check C: clean-file structure (§7.4, and the tighter Maximum-mode rules of §7.6).
+
+import { mupdf, allObjects, nameOf } from './util';
+import { readPageContents } from './flatten';
+import { parseContent, resourceUse, IMAGE_ONLY_OPS, bytesToLatin1, ContentSyntaxError } from '../../pdf/content';
+import { jpegHasForbiddenSegments, filterNames } from '../../pdf/jpeg';
+import { normaliseMapped, countInPages } from '../../model/normalise';
+import type { GateDetail } from '../../model/types';
+
+export const DISALLOWED = new Set([
+  'Annots', 'AcroForm', 'Outlines', 'Names', 'Dests', 'OpenAction', 'AA', 'JS', 'JavaScript', 'EmbeddedFiles',
+  'Thumb', 'PieceInfo', 'Metadata', 'StructTreeRoot', 'MarkInfo', 'OCProperties', 'PageLabels', 'URI', 'Launch',
+  'SubmitForm', 'RichMedia',
+]);
+
+const STREAM = ['Length', 'Filter', 'DecodeParms', 'DL'];
+const set = (...k: string[]) => new Set(k);
+
+/** Allowed keys per object kind. Every tuning change needs a fixture and a test (§7.4). */
+export const ALLOW: Record<string, Set<string>> = {
+  trailer: set('Root', 'Size', 'ID', 'Info'),
+  info: set('Producer'),
+  catalog: set('Type', 'Pages', 'Version'),
+  pages: set('Type', 'Kids', 'Count', 'Parent', 'Resources', 'MediaBox', 'CropBox', 'Rotate'),
+  page: set('Type', 'Parent', 'MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox', 'Rotate', 'Resources', 'Contents', 'UserUnit', 'Group'),
+  resources: set('Font', 'XObject', 'ExtGState', 'ColorSpace', 'Pattern', 'Shading', 'ProcSet', 'Properties'),
+  content: set(...STREAM),
+  font: set('Type', 'Subtype', 'BaseFont', 'FirstChar', 'LastChar', 'Widths', 'FontDescriptor', 'Encoding', 'ToUnicode', 'DescendantFonts', 'Name', 'FontBBox', 'FontMatrix', 'CharProcs', 'Resources'),
+  cidfont: set('Type', 'Subtype', 'BaseFont', 'CIDSystemInfo', 'FontDescriptor', 'DW', 'W', 'DW2', 'W2', 'CIDToGIDMap'),
+  fontdescriptor: set('Type', 'FontName', 'FontFamily', 'FontStretch', 'FontWeight', 'Flags', 'FontBBox', 'ItalicAngle', 'Ascent', 'Descent', 'Leading', 'CapHeight', 'XHeight', 'StemV', 'StemH', 'AvgWidth', 'MaxWidth', 'MissingWidth', 'FontFile', 'FontFile2', 'FontFile3', 'CharSet', 'CIDSet', 'Style', 'Lang', 'FD'),
+  fontfile: set(...STREAM, 'Length1', 'Length2', 'Length3', 'Subtype'),
+  cmap: set(...STREAM, 'Type', 'CMapName', 'CIDSystemInfo', 'UseCMap', 'WMode'),
+  encoding: set('Type', 'BaseEncoding', 'Differences'),
+  cidsysteminfo: set('Registry', 'Ordering', 'Supplement'),
+  image: set(...STREAM, 'Type', 'Subtype', 'Width', 'Height', 'ColorSpace', 'BitsPerComponent', 'Intent', 'ImageMask', 'Mask', 'Decode', 'Interpolate', 'SMask', 'SMaskInData', 'Name', 'Matte'),
+  form: set(...STREAM, 'Type', 'Subtype', 'FormType', 'BBox', 'Matrix', 'Resources', 'Group', 'Name'),
+  group: set('Type', 'S', 'CS', 'I', 'K'),
+  extgstate: set('Type', 'LW', 'LC', 'LJ', 'ML', 'D', 'RI', 'OP', 'op', 'OPM', 'Font', 'BG', 'BG2', 'UCR', 'UCR2', 'TR', 'TR2', 'HT', 'FL', 'SM', 'SA', 'BM', 'SMask', 'CA', 'ca', 'AIS', 'TK'),
+  softmask: set('Type', 'S', 'G', 'BC', 'TR'),
+  pattern: set(...STREAM, 'Type', 'PatternType', 'PaintType', 'TilingType', 'BBox', 'XStep', 'YStep', 'Resources', 'Matrix', 'Shading', 'ExtGState'),
+  shading: set(...STREAM, 'ShadingType', 'ColorSpace', 'Background', 'BBox', 'AntiAlias', 'Coords', 'Domain', 'Function', 'Extend', 'BitsPerCoordinate', 'BitsPerComponent', 'BitsPerFlag', 'Decode', 'VerticesPerRow', 'Matrix'),
+  function: set(...STREAM, 'FunctionType', 'Domain', 'Range', 'Size', 'BitsPerSample', 'Order', 'Encode', 'Decode', 'C0', 'C1', 'N', 'Functions', 'Bounds'),
+  decodeparms: set('Predictor', 'Colors', 'BitsPerComponent', 'Columns', 'EarlyChange', 'K', 'EndOfLine', 'EncodedByteAlign', 'Rows', 'EndOfBlock', 'BlackIs1', 'DamagedRowsBeforeError', 'ColorTransform', 'JBIG2Globals'),
+  iccstream: set(...STREAM, 'N', 'Alternate', 'Range'),
+  cscalib: set('WhitePoint', 'BlackPoint', 'Gamma', 'Matrix', 'Range'),
+  devicenattrs: set('Subtype', 'Colorants', 'Process', 'MixingHints'),
+  jbig2globals: set(...STREAM),
+  lookup: set(...STREAM),
+  halftone: set('Type', 'HalftoneType', 'HalftoneName', 'Frequency', 'Angle', 'SpotFunction', 'AccurateScreens', 'TransferFunction', 'Width', 'Height', 'Width2', 'Height2', 'Xsquare', 'Ysquare', ...STREAM),
+};
+
+type Fail = (d: GateDetail) => void;
+
+class Walker {
+  seen = new Set<string>();
+  reached = new Set<number>();
+  constructor(readonly fail: Fail) {}
+
+  visit(o: mupdf.PDFObject, kind: string, where: string): void {
+    if (o.isIndirect()) {
+      const num = o.asIndirect();
+      this.reached.add(num);
+      const key = `${num}:${kind}`;
+      if (this.seen.has(key)) return;
+      this.seen.add(key);
+      where = `object ${num}`;
+    }
+    const r = o.resolve();
+    if (r.isNull() || r.isNumber() || r.isName() || r.isString() || r.isBoolean()) return;
+    if (r.isArray()) {
+      this.visitArray(r, kind, where);
+      return;
+    }
+    if (!r.isDictionary()) return;
+    if (kind === 'xobject') kind = nameOf(r.get('Subtype')) === 'Image' ? 'image' : nameOf(r.get('Subtype')) === 'Form' ? 'form' : 'unknown-xobject';
+    if (kind === 'font') {
+      const st = nameOf(r.get('Subtype'));
+      if (st === 'CIDFontType0' || st === 'CIDFontType2') kind = 'cidfont';
+    }
+    if (kind === 'pagenode') kind = nameOf(r.get('Type')) === 'Pages' ? 'pages' : 'page';
+    if (kind === 'colorspace-dict') return; // handled in array visitor
+    const allow = ALLOW[kind];
+    if (!allow) {
+      this.fail({ message: `${where}: unexpected object of kind "${kind}"` });
+      return;
+    }
+    r.forEach((val, k) => {
+      const key = String(k);
+      if (!allow.has(key)) {
+        this.fail({ message: `${where} (${kind}): unexpected key /${key}` });
+        return;
+      }
+      this.child(val, kind, key, where);
+    });
+  }
+
+  visitArray(r: mupdf.PDFObject, kind: string, where: string): void {
+    if (kind === 'colorspace') {
+      const fam = nameOf(r.get(0));
+      for (let i = 1; i < r.length; i++) {
+        const e = r.get(i);
+        if (fam === 'ICCBased' && i === 1) this.visit(e, 'iccstream', where);
+        else if ((fam === 'CalRGB' || fam === 'CalGray' || fam === 'Lab') && i === 1) this.visit(e, 'cscalib', where);
+        else if (fam === 'DeviceN' && i === 4) this.visit(e, 'devicenattrs', where);
+        else if ((fam === 'Separation' && i === 3) || (fam === 'DeviceN' && i === 3)) this.visit(e, 'function', where);
+        else if (fam === 'Indexed' && i === 3) this.visit(e, 'lookup', where);
+        else this.visit(e, 'colorspace', where);
+      }
+      return;
+    }
+    for (let i = 0; i < r.length; i++) this.visit(r.get(i), kind, where);
+  }
+
+  child(val: mupdf.PDFObject, kind: string, key: string, where: string): void {
+    const map: Record<string, Record<string, string>> = {
+      trailer: { Root: 'catalog', Info: 'info' },
+      catalog: { Pages: 'pagenode' },
+      pages: { Kids: 'pagenode', Resources: 'resources', Parent: 'skip' },
+      page: { Resources: 'resources', Contents: 'content', Group: 'group', Parent: 'skip' },
+      resources: { Font: 'dict:font', XObject: 'dict:xobject', ExtGState: 'dict:extgstate', ColorSpace: 'dict:colorspace', Pattern: 'dict:pattern', Shading: 'dict:shading', Properties: 'dict:properties' },
+      font: { FontDescriptor: 'fontdescriptor', Encoding: 'encoding', ToUnicode: 'cmap', DescendantFonts: 'font', CharProcs: 'dict:content', Resources: 'resources' },
+      cidfont: { FontDescriptor: 'fontdescriptor', CIDSystemInfo: 'cidsysteminfo', CIDToGIDMap: 'fontfile' },
+      fontdescriptor: { FontFile: 'fontfile', FontFile2: 'fontfile', FontFile3: 'fontfile', CIDSet: 'fontfile', FD: 'dict:fontdescriptor', Style: 'skip-dict' },
+      cmap: { UseCMap: 'cmap', CIDSystemInfo: 'cidsysteminfo', DecodeParms: 'decodeparms' },
+      image: { ColorSpace: 'colorspace', Mask: 'image', SMask: 'image', DecodeParms: 'decodeparms' },
+      form: { Resources: 'resources', Group: 'group', DecodeParms: 'decodeparms' },
+      group: { CS: 'colorspace' },
+      extgstate: { SMask: 'softmask', Font: 'font', TR: 'function', TR2: 'function', BG: 'function', BG2: 'function', UCR: 'function', UCR2: 'function', HT: 'halftone' },
+      softmask: { G: 'xobject', TR: 'function' },
+      pattern: { Resources: 'resources', Shading: 'shading', ExtGState: 'extgstate', DecodeParms: 'decodeparms' },
+      shading: { ColorSpace: 'colorspace', Function: 'function', DecodeParms: 'decodeparms' },
+      function: { Functions: 'function', DecodeParms: 'decodeparms' },
+      content: { DecodeParms: 'decodeparms' },
+      fontfile: { DecodeParms: 'decodeparms' },
+      iccstream: { Alternate: 'colorspace', DecodeParms: 'decodeparms' },
+      decodeparms: { JBIG2Globals: 'jbig2globals' },
+      devicenattrs: { Colorants: 'dict:colorspace', Process: 'skip-dict', MixingHints: 'skip-dict' },
+      halftone: { SpotFunction: 'function', TransferFunction: 'function' },
+    };
+    const target = map[kind]?.[key];
+    if (!target || target === 'skip') return;
+    if (target === 'skip-dict') { this.visitGenericValues(val); return; }
+    if (target.startsWith('dict:')) {
+      const sub = target.slice(5);
+      const r = val.resolve();
+      if (val.isIndirect()) this.reached.add(val.asIndirect());
+      if (!r.isDictionary()) return;
+      r.forEach((v, k) => {
+        if (sub === 'properties') { this.fail({ message: `${where}: marked-content property /${String(k)} remains` }); return; }
+        this.visit(v, sub, `${where}/${key}/${String(k)}`);
+      });
+      return;
+    }
+    this.visit(val, target, `${where}/${key}`);
+  }
+
+  /** Mark objects reachable through a dictionary we do not type (e.g. /Style), checking nothing. */
+  visitGenericValues(val: mupdf.PDFObject): void {
+    if (val.isIndirect()) this.reached.add(val.asIndirect());
+  }
+}
+
+function rawStructure(bytes: Uint8Array, fail: Fail): void {
+  // Remove stream bodies, then look at the remaining PDF syntax.
+  const s = bytesToLatin1(bytes).replace(/stream\r?\n[\s\S]*?endstream/g, 'stream endstream');
+  const eofs = s.match(/%%EOF/g)?.length ?? 0;
+  if (eofs !== 1) fail({ message: `Saved incrementally: ${eofs} end-of-file markers (expected 1)` });
+  if (/\/Prev\b/.test(s)) fail({ message: 'Saved incrementally: a /Prev link to an earlier revision is present' });
+}
+
+export type StructureOptions = { maximum: boolean; needles: string[] };
+
+export function checkStructure(bytes: Uint8Array, opts: StructureOptions): GateDetail[] {
+  const out: GateDetail[] = [];
+  const fail: Fail = (d) => { if (out.length < 200) out.push(d); };
+  rawStructure(bytes, fail);
+  const doc = new mupdf.PDFDocument(bytes.slice());
+  try {
+    // Rule 2 (disallowed keys anywhere) and rule 5 (strings outside content streams).
+    const strings: string[] = [];
+    const scan = (o: mupdf.PDFObject, where: string, depth: number) => {
+      if (depth > 64) return;
+      if (o.isIndirect() && depth > 0) return; // indirect objects are scanned on their own
+      const r = o.resolve();
+      if (r.isString()) { strings.push(r.asString()); return; }
+      if (r.isArray()) { for (let i = 0; i < r.length; i++) scan(r.get(i), where, depth + 1); return; }
+      if (r.isDictionary()) {
+        r.forEach((v, k) => {
+          if (DISALLOWED.has(String(k))) fail({ message: `${where}: disallowed key /${String(k)}` });
+          scan(v, where, depth + 1);
+        });
+      }
+    };
+    scan(doc.getTrailer(), 'trailer', 0);
+    const all: Array<[number, mupdf.PDFObject]> = [...allObjects(doc)];
+    for (const [num, ref] of all) scan(ref, `object ${num}`, 0);
+
+    // Rule 3: allowlist walk from the trailer, then unreachable objects.
+    const w = new Walker(fail);
+    const trailer = doc.getTrailer();
+    trailer.forEach((v, k) => {
+      const key = String(k);
+      if (!ALLOW.trailer.has(key)) { fail({ message: `trailer: unexpected key /${key}` }); return; }
+      if (key === 'Info') {
+        if (v.isIndirect()) w.reached.add(v.asIndirect());
+        v.resolve().forEach((_x, ik) => { if (String(ik) !== 'Producer') fail({ message: `Info: key /${String(ik)} (only /Producer is allowed)` }); });
+      } else if (key === 'Root') w.visit(v, 'catalog', 'catalog');
+    });
+    for (const [num, ref] of all) {
+      if (!w.reached.has(num)) {
+        const r = ref.resolve();
+        const t = nameOf(r.get('Type'));
+        if (t === 'XRef' || t === 'ObjStm') continue; // file plumbing, not content
+        fail({ message: `object ${num}: unreachable leftover object` });
+      }
+    }
+
+    // Rule 4: JPEG metadata segments.
+    for (const [num, ref] of all) {
+      const r = ref.resolve();
+      if (!ref.isStream()) continue;
+      const filters = filterNames(r.get('Filter'));
+      if (!filters.includes('DCTDecode')) continue;
+      if (filters.length !== 1) { fail({ message: `object ${num}: JPEG inside a filter chain cannot be inspected` }); continue; }
+      const has = jpegHasForbiddenSegments(ref.readRawStream().asUint8Array());
+      if (has === null) fail({ message: `object ${num}: JPEG stream could not be parsed` });
+      else if (has) fail({ message: `object ${num}: JPEG still carries EXIF/XMP/IPTC metadata` });
+    }
+
+    // Rule 5: needles in any remaining string.
+    if (opts.needles.length && strings.length) {
+      const mapped = strings.map((s) => normaliseMapped(s));
+      for (const n of opts.needles) {
+        if (countInPages(mapped, n).count > 0) fail({ message: 'A marked term was found in the file outside page content (metadata or another string)' });
+      }
+    }
+
+    // Rule 6: every font, image and form XObject used by some content stream.
+    unusedResources(doc, all, fail);
+
+    if (opts.maximum) maximumRules(doc, all, fail);
+  } catch (e) {
+    if (e instanceof ContentSyntaxError) fail({ message: `A content stream could not be parsed: ${e.message}` });
+    else throw e;
+  } finally {
+    doc.destroy?.();
+  }
+  return out;
+}
+
+function unusedResources(doc: mupdf.PDFDocument, all: Array<[number, mupdf.PDFObject]>, fail: Fail): void {
+  const used = new Set<number>();
+  const visitedOwners = new Set<number>();
+  const markUsedObj = (o: mupdf.PDFObject) => {
+    if (!o.isIndirect()) return;
+    const n = o.asIndirect();
+    if (used.has(n)) return;
+    used.add(n);
+    const r = o.resolve();
+    // Images: their masks. Type0 fonts: descendants. Type3: char procs. Forms: their content.
+    for (const k of ['SMask', 'Mask']) { const m = r.get(k); if (m.isIndirect()) markUsedObj(m); }
+    const df = r.get('DescendantFonts');
+    for (let i = 0; i < df.length; i++) markUsedObj(df.get(i));
+    if (nameOf(r.get('Subtype')) === 'Form') owner(o.readStream().asUint8Array().slice(), r.get('Resources'), n);
+    if (nameOf(r.get('Subtype')) === 'Type3') r.get('CharProcs').forEach((p) => owner(p.readStream().asUint8Array().slice(), r.get('Resources'), -1));
+  };
+  const owner = (content: Uint8Array, res: mupdf.PDFObject, num: number) => {
+    if (num > 0) { if (visitedOwners.has(num)) return; visitedOwners.add(num); }
+    if (res.isNull()) return;
+    const use = resourceUse(parseContent(content));
+    for (const cat of ['Font', 'XObject', 'ExtGState', 'Pattern', 'Shading'] as const) {
+      const d = res.get(cat);
+      for (const name of use[cat]) {
+        const o = d.get(name);
+        if (o.isNull()) continue;
+        if (cat === 'ExtGState') {
+          const sm = o.get('SMask');
+          if (sm.isDictionary()) markUsedObj(sm.get('G'));
+          const f = o.get('Font');
+          if (f.isArray()) markUsedObj(f.get(0));
+          continue;
+        }
+        if (cat === 'Pattern') {
+          if (o.isIndirect() && o.isStream()) { const pn = o.asIndirect(); if (!visitedOwners.has(pn)) { visitedOwners.add(pn); owner(o.readStream().asUint8Array().slice(), o.get('Resources'), -1); } }
+          continue;
+        }
+        markUsedObj(o);
+      }
+    }
+  };
+  for (let i = 0; i < doc.countPages(); i++) {
+    const p = doc.loadPage(i).getObject();
+    owner(readPageContents(p), p.getInheritable('Resources'), -1);
+  }
+  for (const [num, ref] of all) {
+    const r = ref.resolve();
+    if (!r.isDictionary()) continue;
+    const type = nameOf(r.get('Type'));
+    const st = nameOf(r.get('Subtype'));
+    const isFont = type === 'Font';
+    const isImage = st === 'Image' && ref.isStream();
+    const isForm = st === 'Form' && ref.isStream();
+    if ((isFont || isImage || isForm) && !used.has(num)) {
+      fail({ message: `object ${num}: ${isFont ? 'font' : isImage ? 'image' : 'form XObject'} is not used by any content stream` });
+    }
+  }
+}
+
+function maximumRules(doc: mupdf.PDFDocument, all: Array<[number, mupdf.PDFObject]>, fail: Fail): void {
+  for (let i = 0; i < doc.countPages(); i++) {
+    const p = doc.loadPage(i).getObject();
+    const res = p.getInheritable('Resources');
+    res.forEach((_v, k) => {
+      if (String(k) !== 'XObject' && String(k) !== 'ProcSet') fail({ page: i, message: `page ${i + 1}: resource /${String(k)} is not allowed in Maximum mode` });
+    });
+    const xo = res.get('XObject');
+    let count = 0;
+    xo.forEach((v) => {
+      count++;
+      const r = v.resolve();
+      if (nameOf(r.get('Subtype')) !== 'Image') fail({ page: i, message: `page ${i + 1}: XObject is not an image` });
+      const f = filterNames(r.get('Filter'));
+      if (f.length !== 1 || f[0] !== 'FlateDecode') fail({ page: i, message: `page ${i + 1}: page image is not Flate-encoded` });
+      if (!r.get('SMask').isNull()) fail({ page: i, message: `page ${i + 1}: page image has a soft mask` });
+      if (!r.get('Metadata').isNull()) fail({ page: i, message: `page ${i + 1}: page image has metadata` });
+    });
+    if (count !== 1) fail({ page: i, message: `page ${i + 1}: ${count} images (expected exactly 1)` });
+    for (const op of parseContent(readPageContents(p))) {
+      if (!IMAGE_ONLY_OPS.has(op.op)) { fail({ page: i, message: `page ${i + 1}: content operator "${op.op}" is not allowed in Maximum mode` }); break; }
+    }
+  }
+  for (const [num, ref] of all) {
+    if (nameOf(ref.resolve().get('Type')) === 'Font') fail({ message: `object ${num}: a font remains in a Maximum-mode file` });
+  }
+}

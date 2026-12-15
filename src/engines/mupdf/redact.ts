@@ -1,0 +1,230 @@
+// §6.3–6.6: apply redactions, strip, prune, save; rasterise for Maximum mode.
+
+import { mupdf, openPdf, save, allObjects, nameOf, pageInfo, randomId } from './util';
+import { readPageContents, contentStreamObjects } from './flatten';
+import { parseContent, resourceUse, emptyUse, type ResourceUse } from '../../pdf/content';
+import { stripJpegMetadata, isDctOnly } from '../../pdf/jpeg';
+import type { Mark, PdfQuad } from '../../model/types';
+import { quadBBox } from '../../model/geometry';
+
+import { markGeometry, type MarkRegion } from '../../model/regions';
+
+function addRedact(page: mupdf.PDFPage, quads: PdfQuad[]): void {
+  const annot = page.createAnnotation('Redact');
+  annot.setQuadPoints(quads);
+  let r = quadBBox(quads[0]);
+  for (const q of quads) {
+    const b = quadBBox(q);
+    r = { x0: Math.min(r.x0, b.x0), y0: Math.min(r.y0, b.y0), x1: Math.max(r.x1, b.x1), y1: Math.max(r.y1, b.y1) };
+  }
+  annot.setRect([r.x0, r.y0, r.x1, r.y1]);
+}
+
+function byPage(regions: MarkRegion[]): Map<number, MarkRegion[]> {
+  const m = new Map<number, MarkRegion[]>();
+  for (const r of regions) m.set(r.page, [...(m.get(r.page) ?? []), r]);
+  return m;
+}
+
+export function applyRegions(doc: mupdf.PDFDocument, regions: MarkRegion[], faults: RedactFaults = {}): void {
+  for (const [p, list] of byPage(regions)) {
+    const page = doc.loadPage(p);
+    // Pass 1: remove text under the removal geometry. No boxes, nothing else.
+    if (!faults.skipTextRemoval) {
+      for (const r of list) addRedact(page, r.removal);
+      page.applyRedactions(false, mupdf.PDFPage.REDACT_IMAGE_NONE, mupdf.PDFPage.REDACT_LINE_ART_NONE, mupdf.PDFPage.REDACT_TEXT_REMOVE);
+    }
+    // Pass 2: full-size geometry: blank covered image pixels, remove fully covered line art, draw boxes.
+    for (const r of list) addRedact(page, r.box);
+    page.applyRedactions(true, faults.skipImageBlanking ? mupdf.PDFPage.REDACT_IMAGE_NONE : mupdf.PDFPage.REDACT_IMAGE_PIXELS,
+      mupdf.PDFPage.REDACT_LINE_ART_REMOVE_IF_COVERED, mupdf.PDFPage.REDACT_TEXT_NONE);
+  }
+}
+
+const CATALOG_KEEP = new Set(['Type', 'Pages', 'Version']);
+const PAGES_KEEP = new Set(['Type', 'Kids', 'Count', 'Parent', 'Resources', 'MediaBox', 'CropBox', 'Rotate']);
+const PAGE_KEEP = new Set(['Type', 'Parent', 'MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox', 'Rotate', 'Resources', 'Contents', 'UserUnit', 'Group']);
+/** Removed from every object in the file (§6.4). */
+const STRIP_EVERYWHERE = ['Metadata', 'PieceInfo', 'OC', 'StructParent', 'StructParents', 'AF', 'LastModified', 'Annots', 'AA', 'Thumb'];
+
+function keepOnly(o: mupdf.PDFObject, keep: Set<string>): void {
+  const del: string[] = [];
+  o.forEach((_v, k) => { if (!keep.has(String(k))) del.push(String(k)); });
+  for (const k of del) o.delete(k);
+}
+
+/** §6.4 strip. */
+export function strip(doc: mupdf.PDFDocument): void {
+  // Re-fetch the trailer after edits: MuPDF.js copies it into a new xref section on the first
+  // object edit, so an earlier handle goes stale (NOTES.md).
+  const root = doc.getTrailer().get('Root');
+  keepOnly(root, CATALOG_KEEP);
+  doc.getTrailer().delete('Info');
+  const walk = (node: mupdf.PDFObject) => {
+    const type = nameOf(node.get('Type'));
+    if (type === 'Pages') {
+      keepOnly(node, PAGES_KEEP);
+      const kids = node.get('Kids');
+      for (let i = 0; i < kids.length; i++) walk(kids.get(i));
+    } else keepOnly(node, PAGE_KEEP);
+  };
+  walk(root.get('Pages'));
+  for (const [, ref] of allObjects(doc)) {
+    const o = ref.resolve();
+    if (!o.isDictionary()) continue;
+    for (const k of STRIP_EVERYWHERE) o.delete(k);
+    const res = o.get('Resources');
+    if (res.isDictionary()) res.delete('Properties');
+    // JPEG APP1/APP13/COM segments.
+    if (ref.isStream() && isDctOnly(o.get('Filter'))) {
+      const raw = ref.readRawStream().asUint8Array().slice();
+      const cleaned = stripJpegMetadata(raw);
+      if (cleaned !== raw) ref.writeRawStream(cleaned);
+    }
+  }
+}
+
+type Owner = { content: Uint8Array; resources: mupdf.PDFObject };
+
+function owners(doc: mupdf.PDFDocument): Owner[] {
+  const out: Owner[] = [];
+  for (let i = 0; i < doc.countPages(); i++) {
+    const p = doc.loadPage(i).getObject();
+    out.push({ content: readPageContents(p), resources: p.getInheritable('Resources') });
+  }
+  for (const o of contentStreamObjects(doc)) out.push({ content: o.readStream().asUint8Array().slice(), resources: o.get('Resources') });
+  for (const [, ref] of allObjects(doc)) {
+    const f = ref.resolve();
+    if (!f.isDictionary() || nameOf(f.get('Subtype')) !== 'Type3') continue;
+    const procs = f.get('CharProcs');
+    procs.forEach((p) => out.push({ content: p.readStream().asUint8Array().slice(), resources: f.get('Resources') }));
+  }
+  return out;
+}
+
+const PRUNE = ['Font', 'XObject', 'ExtGState', 'Pattern', 'Shading'] as const;
+
+/** §6.5: delete resource entries no content stream uses. Returns the number removed. */
+export function pruneResources(doc: mupdf.PDFDocument): number {
+  // A category dictionary can be shared; collect use per dictionary identity.
+  const uses = new Map<string, { dict: mupdf.PDFObject; names: Set<string> }>();
+  let directId = 0;
+  for (const own of owners(doc)) {
+    if (own.resources.isNull()) continue;
+    const use: ResourceUse = resourceUse(parseContent(own.content), emptyUse());
+    for (const cat of PRUNE) {
+      const d = own.resources.get(cat);
+      if (d.isNull()) continue;
+      const key = d.isIndirect() ? `n${d.asIndirect()}` : `d${directId++}`;
+      const e = uses.get(key) ?? { dict: d, names: new Set<string>() };
+      for (const n of use[cat]) e.names.add(n);
+      uses.set(key, e);
+    }
+  }
+  let removed = 0;
+  for (const { dict, names } of uses.values()) {
+    const del: string[] = [];
+    dict.forEach((_v, k) => { if (!names.has(String(k))) del.push(String(k)); });
+    for (const k of del) { dict.delete(k); removed++; }
+  }
+  return removed;
+}
+
+export const SAVE_OPTS = 'garbage=4,compress,encrypt=none';
+
+function freshId(doc: mupdf.PDFDocument): void {
+  const arr = doc.newArray();
+  arr.push(doc.newByteString(randomId()));
+  arr.push(doc.newByteString(randomId()));
+  doc.getTrailer().put('ID', arr);
+}
+
+/** Prune until stable: removing a form XObject can make its fonts unused. */
+function pruneAll(doc: mupdf.PDFDocument): Uint8Array {
+  let bytes = save(doc, SAVE_OPTS);
+  for (let i = 0; i < 4; i++) {
+    const d = new mupdf.PDFDocument(bytes);
+    const n = pruneResources(d);
+    if (n === 0) { d.destroy?.(); break; }
+    bytes = save(d, SAVE_OPTS);
+    d.destroy?.();
+  }
+  const d = new mupdf.PDFDocument(bytes);
+  freshId(d);
+  const out = save(d, SAVE_OPTS);
+  d.destroy?.();
+  return out;
+}
+
+/** Simulation hooks for negative tests (§10.2). Never set by the app. */
+export type RedactFaults = {
+  skipTextRemoval?: boolean;
+  skipImageBlanking?: boolean;
+  skipStrip?: boolean;
+};
+
+/** §6.3: apply the mark regions. Returns a saved (not yet cleaned) document. */
+export function applyStage(working: Uint8Array, regions: MarkRegion[], faults: RedactFaults = {}): Uint8Array {
+  const doc = openPdf(working);
+  applyRegions(doc, regions, faults);
+  const out = save(doc, SAVE_OPTS);
+  doc.destroy?.();
+  return out;
+}
+
+/** §6.4–6.5: strip, prune unused resources, full-rewrite save with a fresh ID. */
+export function cleanStage(redacted: Uint8Array, faults: RedactFaults = {}): Uint8Array {
+  const doc = openPdf(redacted);
+  if (!faults.skipStrip) strip(doc);
+  const first = save(doc, SAVE_OPTS);
+  doc.destroy?.();
+  const d2 = new mupdf.PDFDocument(first);
+  const out = faults.skipStrip ? first : pruneAll(d2);
+  d2.destroy?.();
+  return out;
+}
+
+export function redact(working: Uint8Array, regions: MarkRegion[], faults: RedactFaults = {}): Uint8Array {
+  return cleanStage(applyStage(working, regions, faults), faults);
+}
+
+export type RasterFaults = { blankPage?: number; rotatePage?: number; keepText?: boolean };
+
+/** §6.6: a brand-new document of page images. */
+export function rasterise(redacted: Uint8Array, dpi: number, faults: RasterFaults = {}): Uint8Array {
+  const src = openPdf(redacted);
+  const out = new mupdf.PDFDocument();
+  const s = dpi / 72;
+  for (let i = 0; i < src.countPages(); i++) {
+    const page = src.loadPage(i);
+    const b = page.getBounds();
+    const w = b[2] - b[0], h = b[3] - b[1];
+    const pm = page.toPixmap([s, 0, 0, s, -b[0] * s, -b[1] * s], mupdf.ColorSpace.DeviceRGB, false, false);
+    if (faults.blankPage === i) pm.clear(255);
+    const px = pm.getPixels();
+    let grey = true;
+    for (let k = 0; k < px.length; k += 3) if (px[k] !== px[k + 1] || px[k] !== px[k + 2]) { grey = false; break; }
+    let use = pm;
+    if (grey) use = pm.convertToColorSpace(mupdf.ColorSpace.DeviceGray, false);
+    const img = new mupdf.Image(use);
+    const ref = out.addImage(img);
+    img.destroy?.();
+    if (use !== pm) use.destroy?.();
+    pm.destroy?.();
+    const resources: Record<string, unknown> = { XObject: { Im0: ref } };
+    let content = faults.rotatePage === i ? `q ${-w} 0 0 ${-h} ${w} ${h} cm /Im0 Do Q` : `q ${w} 0 0 ${h} 0 0 cm /Im0 Do Q`;
+    if (faults.keepText) {
+      resources.Font = { F1: out.addSimpleFont(new mupdf.Font('Helvetica')) };
+      content += ' BT /F1 1 Tf 0 0 Td (x) Tj ET';
+    }
+    out.insertPage(-1, out.addPage([0, 0, w, h], 0, resources, content));
+  }
+  src.destroy?.();
+  // A new MuPDF document carries /Info inside its catalog; keep only the allowed keys.
+  keepOnly(out.getTrailer().get('Root'), CATALOG_KEEP);
+  out.getTrailer().delete('Info');
+  freshId(out);
+  const bytes = save(out, SAVE_OPTS);
+  out.destroy?.();
+  return bytes;
+}

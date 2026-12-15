@@ -1,0 +1,168 @@
+// §8, §10.3, §13: full sessions in the built app under the real CSP header.
+import { test, expect, type Page } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import * as mupdf from 'mupdf';
+
+const FIX = path.resolve('tests/fixtures');
+const SECRET = 'SECRET-7Q4X';
+const ORIGIN = 'http://127.0.0.1:8766';
+const sha = (p: string) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+
+function watchNetwork(page: Page): string[] {
+  const external: string[] = [];
+  page.on('request', (r) => {
+    const u = r.url();
+    if (u.startsWith(ORIGIN + '/') || u.startsWith('blob:' + ORIGIN) || u.startsWith('data:')) return;
+    external.push(u);
+  });
+  return external;
+}
+
+async function open(page: Page, file: string) {
+  await page.goto('/');
+  await page.setInputFiles('input[type=file]', path.join(FIX, file));
+}
+
+async function findAndMark(page: Page, term: string) {
+  await page.waitForSelector('.page canvas.render');
+  await page.fill('input[type=search]', term);
+  await page.press('input[type=search]', 'Enter');
+  await expect(page.locator('.mark-row').first()).toBeVisible();
+}
+
+async function redact(page: Page) {
+  await page.getByRole('button', { name: 'Redact & verify' }).click();
+  await page.waitForSelector('.panel-head h2.ok, .panel-head h2.bad', { timeout: 150_000 });
+}
+
+function textOf(bytes: Uint8Array): string {
+  const d = new mupdf.PDFDocument(bytes);
+  let s = '';
+  for (let i = 0; i < d.countPages(); i++) s += d.loadPage(i).toStructuredText('').asText();
+  return s;
+}
+
+test('full session: open → mark → redact → download, with no network, storage or service worker', async ({ page }) => {
+  const file = path.join(FIX, '22-duplicate.pdf');
+  const before = sha(file);
+  const external = watchNetwork(page);
+  const cspViolations: string[] = [];
+  page.on('console', (m) => { if (/Content Security Policy/i.test(m.text())) cspViolations.push(m.text()); });
+
+  await open(page, '22-duplicate.pdf');
+  await findAndMark(page, SECRET);
+  await expect(page.locator('.mark-row')).toHaveCount(2);
+  // Draw a box too.
+  await page.getByRole('button', { name: 'Box' }).click();
+  const box = (await page.locator('.page').boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.35, { steps: 4 });
+  await page.mouse.up();
+  await expect(page.locator('.mark-row')).toHaveCount(3);
+
+  await redact(page);
+  await expect(page.locator('.panel-head h2')).toHaveText(/Verified/i);
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download' }).click()]);
+  expect(download.suggestedFilename()).toBe('22-duplicate_redacted.pdf');
+  const out = new Uint8Array(fs.readFileSync((await download.path())!));
+  expect(textOf(out)).not.toContain(SECRET);
+  expect(Buffer.from(out).includes(Buffer.from(SECRET))).toBe(false);
+
+  expect(cspViolations).toEqual([]); // the app itself never trips the CSP
+  expect(external).toEqual([]);
+
+  // §8: a deliberate request to another origin is blocked.
+  const res = await page.evaluate(() => fetch('https://example.com').then(() => 'loaded', (e) => 'blocked: ' + String(e)));
+  expect(res).toMatch(/^blocked/);
+
+  // §10.3 / §13: no needle in any browser storage; no service worker.
+  const storage = await page.evaluate(async () => {
+    const dbs = indexedDB.databases ? await indexedDB.databases() : [];
+    const cacheKeys = await caches.keys();
+    const regs = await navigator.serviceWorker.getRegistrations();
+    return {
+      local: JSON.stringify({ ...localStorage }),
+      session: JSON.stringify({ ...sessionStorage }),
+      dbs: dbs.map((d) => d.name),
+      cacheKeys,
+      sw: regs.length,
+    };
+  });
+  expect(storage.sw).toBe(0);
+  expect(storage.dbs).toEqual([]);
+  expect(storage.cacheKeys).toEqual([]);
+  for (const v of [storage.local, storage.session]) expect(v.toLowerCase()).not.toContain('secret-7q4x');
+
+  expect(cspViolations.some((v) => v.includes('example.com'))).toBe(true);
+  expect(external).toEqual([]);
+  expect(sha(file)).toBe(before); // original byte-identical
+});
+
+test('a failing gate shows NOT SAVED and no Download button', async ({ page }) => {
+  await open(page, '24-vector-signature.pdf');
+  await page.waitForSelector('.page canvas.render');
+  await page.getByRole('button', { name: 'Box' }).click();
+  const b = (await page.locator('.page').boundingBox())!;
+  const k = b.width / 612;
+  await page.mouse.move(b.x + 80 * k, b.y + (792 - 505) * k);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 140 * k, b.y + (792 - 475) * k, { steps: 4 });
+  await page.mouse.up();
+  await redact(page);
+  await expect(page.locator('.panel-head h2')).toHaveText(/Not saved/i);
+  await expect(page.getByRole('button', { name: 'Download' })).toHaveCount(0);
+  await expect(page.getByText('extends beyond your box')).toBeVisible();
+  await page.getByRole('button', { name: 'Back to editing' }).click();
+  await expect(page.getByRole('button', { name: 'Redact & verify' })).toBeEnabled();
+});
+
+test('encrypted PDF: password prompt, then redaction to an unencrypted copy', async ({ page }) => {
+  await open(page, '26-encrypted.pdf');
+  await page.getByLabel('Password').fill('wrong');
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await expect(page.getByText('That password did not open the file.')).toBeVisible();
+  await page.getByLabel('Password').fill('lethe-test');
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await findAndMark(page, SECRET);
+  await redact(page);
+  await expect(page.locator('.panel-head h2')).toHaveText(/Verified/i);
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download' }).click()]);
+  const out = new Uint8Array(fs.readFileSync((await download.path())!));
+  const d = new mupdf.PDFDocument(out);
+  expect(d.needsPassword()).toBe(false);
+  expect(textOf(out)).not.toContain(SECRET);
+});
+
+test('Maximum mode: image-only output named _redacted_max.pdf, size shown before download', async ({ page }) => {
+  const external = watchNetwork(page);
+  await open(page, '01-plain.pdf');
+  await findAndMark(page, SECRET);
+  await page.getByRole('switch', { name: 'Maximum protection' }).click();
+  await expect(page.getByRole('button', { name: '300 DPI' })).toBeVisible();
+  await redact(page);
+  await expect(page.locator('.panel-head h2')).toHaveText(/Verified/i);
+  await expect(page.getByText('Maximum mode: pages saved as images')).toBeVisible();
+  await expect(page.locator('.out-file .num')).toHaveText(/KB|MB/);
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download' }).click()]);
+  expect(download.suggestedFilename()).toBe('01-plain_redacted_max.pdf');
+  const out = new Uint8Array(fs.readFileSync((await download.path())!));
+  expect(textOf(out).trim()).toBe('');
+  expect(external).toEqual([]);
+});
+
+test('the build contains no service worker and the CSP meta tag', async () => {
+  const dist = path.resolve('dist');
+  const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
+  expect(html).toContain('http-equiv="Content-Security-Policy"');
+  expect(html).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/); // no inline scripts
+  expect(html).not.toMatch(/<style/);
+  const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+  for (const f of walk(dist).filter((x) => /\.(m?js|html)$/.test(x))) {
+    const s = fs.readFileSync(f, 'utf8');
+    expect(s, f).not.toMatch(/serviceWorker\s*\.\s*register/);
+  }
+  expect(walk(dist).some((f) => /(^|\/)(sw|service-worker)\.js$/.test(f))).toBe(false);
+});

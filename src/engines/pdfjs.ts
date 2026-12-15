@@ -1,0 +1,51 @@
+// pdf.js as verification engine 2: text extraction only (§7.1).
+// The pdf.js module is injected so the same code runs in Node (legacy build) and in a worker.
+
+import type * as PdfjsLib from 'pdfjs-dist';
+
+type Lib = Pick<typeof PdfjsLib, 'getDocument'>;
+export type PdfjsOptions = { cMapUrl: string; standardFontDataUrl: string; worker?: PdfjsLib.PDFWorker; useWorkerFetch?: boolean };
+
+export class PdfjsEngine {
+  private docs = new Map<string, Uint8Array>();
+  constructor(private lib: Lib, private opts: PdfjsOptions) {}
+
+  load(key: string, bytes: Uint8Array): void { this.docs.set(key, bytes); }
+  unload(key: string): void { this.docs.delete(key); }
+  clear(): void { this.docs.clear(); }
+
+  async pageTexts(key: string): Promise<string[]> {
+    const bytes = this.docs.get(key);
+    if (!bytes) throw new Error(`no document "${key}"`);
+    const task = this.lib.getDocument({
+      data: bytes.slice(),
+      cMapUrl: this.opts.cMapUrl,
+      cMapPacked: true,
+      standardFontDataUrl: this.opts.standardFontDataUrl,
+      worker: this.opts.worker,
+      ...(this.opts.useWorkerFetch !== undefined ? { useWorkerFetch: this.opts.useWorkerFetch } : {}),
+      useSystemFonts: false,
+      disableFontFace: true,
+      verbosity: 0,
+    });
+    const pdf = await task.promise;
+    try {
+      const out: string[] = [];
+      for (let i = 1; i <= pdf.numPages; i++) {
+        const page = await pdf.getPage(i);
+        const tc = await page.getTextContent();
+        let s = '';
+        for (const it of tc.items) {
+          if (!('str' in it)) continue;
+          s += it.str;
+          if (it.hasEOL) s += '\n';
+        }
+        out.push(s);
+        page.cleanup();
+      }
+      return out;
+    } finally {
+      await task.destroy();
+    }
+  }
+}

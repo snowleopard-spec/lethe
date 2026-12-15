@@ -1,0 +1,7 @@
+node_modules/
+dist/
+spike/browser/dist/
+tests/fixtures/*.pdf
+test-results/
+playwright-report/
+spike/browser/public/

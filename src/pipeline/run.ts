@@ -1,0 +1,69 @@
+// §6 orchestration: open → working copy; marks → search list → redact → clean → gate.
+
+import type { GateResult, Mark, Mode, SearchListEntry } from '../model/types';
+import { countInTexts } from '../model/normalise';
+import { runGate, type OnStep } from '../gate/gate';
+import type { Engines } from './engines';
+import type { OpenInfo } from '../engines/mupdf/flatten';
+import type { RedactFaults, RasterFaults } from '../engines/mupdf/redact';
+
+export type OpenResult = { ok: true; working: Uint8Array; info: OpenInfo } | { ok: false; reason: 'needs-password' };
+
+/** §6.1: build the working copy and give each engine its own copy of it. */
+export async function openDocument(engines: Engines, original: Uint8Array, password?: string): Promise<OpenResult> {
+  const r = await engines.mupdf.flatten(original.slice(), password);
+  if ('error' in r) return { ok: false, reason: 'needs-password' };
+  await engines.pdfjs.load('working', r.working.slice());
+  await engines.pdfium.load('working', r.working.slice());
+  return { ok: true, working: r.working, info: r.info };
+}
+
+/** §6.2 + §7.1 "before": search list with every engine's count on the working copy. */
+export async function buildSearchList(engines: Engines, marks: Mark[], key = 'working'): Promise<SearchListEntry[]> {
+  const list = await engines.mupdf.searchList(key, marks);
+  if (!list.length) return list;
+  const pj = await engines.pdfjs.pageTexts(key).catch(() => null);
+  const pf = await engines.pdfium.pageTexts(key).catch(() => null);
+  for (const e of list) {
+    e.before.pdfjs = pj ? countInTexts(pj, e.needle) : 0;
+    e.before.pdfium = pf ? countInTexts(pf, e.needle) : 0;
+  }
+  return list;
+}
+
+export type RunOptions = {
+  mode: Mode;
+  dpi: 200 | 300;
+  /** Negative-test hooks only. */
+  faults?: RedactFaults;
+  rasterFaults?: RasterFaults;
+  /** Negative-test hook: compute "before" counts from this key instead of 'working'. */
+  beforeKey?: string;
+};
+
+export type RunResult = { output: Uint8Array; gate: GateResult; searchList: SearchListEntry[] };
+
+export async function redactAndVerify(engines: Engines, marks: Mark[], opts: RunOptions, onStep: OnStep = () => {}): Promise<RunResult> {
+  const maximum = opts.mode === 'maximum';
+  const searchList = await buildSearchList(engines, marks, opts.beforeKey ?? 'working');
+  const regions = await engines.mupdf.regions(marks);
+
+  onStep({ step: 'redact', state: 'active' });
+  await engines.mupdf.applyMarks(marks, opts.faults);
+  onStep({ step: 'redact', state: 'done' });
+  onStep({ step: 'clean', state: 'active' });
+  const red = await engines.mupdf.clean({ maximum, dpi: opts.dpi, faults: opts.faults, rasterFaults: opts.rasterFaults });
+  onStep({ step: 'clean', state: 'done' });
+  let output = red.output;
+  if (maximum) {
+    onStep({ step: 'rasterise', state: 'active' });
+    output = await engines.mupdf.rasterise({ maximum, dpi: opts.dpi, rasterFaults: opts.rasterFaults });
+    onStep({ step: 'rasterise', state: 'done' });
+  }
+  // Each engine gets its own copy of the output bytes (§7.1).
+  await engines.pdfjs.load('output', output.slice());
+  await engines.pdfium.load('output', output.slice());
+
+  const gate = await runGate(engines, { marks, searchList, regions, mode: opts.mode, dpi: opts.dpi }, onStep);
+  return { output, gate, searchList };
+}
