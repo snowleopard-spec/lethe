@@ -5,3 +5,4 @@ tests/fixtures/*.pdf
 test-results/
 playwright-report/
 spike/browser/public/
+.DS_Store
