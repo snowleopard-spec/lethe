@@ -32,9 +32,10 @@ Tauri (v2) was chosen over Electron for security:
 - **Attack surface:** there's no Node.js runtime in the app. The Rust core grants the page
   nothing unless configured to.
 - **Defaults:** native capabilities are deny-by-default, and the CSP is set in config.
-- **OS-level guarantee:** App Sandbox permissions with **no network** are simple to
-  apply, and the main account can check them on every update. This replaces the
-  guarantee `serve.py` gave as a main-account-controlled layer (see B3 for its limits).
+- **OS-level file limits:** the App Sandbox limits the app to files the user picks and
+  to Downloads, and the main account can check this on every update. (The original
+  plan to also forbid network access at OS level failed in P0: WKWebView doesn't load
+  anything without network permission. Network blocking is in-app, see B3.)
 
 Accepted cost: a Rust toolchain on `pygolab`, and a second browser engine (WebKit) to
 test against.
@@ -53,32 +54,48 @@ of web files plus a server.
 
 **Threat model.** The protections below defend against *bugs*: a hostile PDF, or a flaw
 in a PDF library, the page code or WebKit's content process, trying to send document
-data off the machine. They do **not** defend against a deliberately malicious build. A
-build made by a compromised `pygolab` can pass every check in B7 and still hand data to
-another app (see layer 1). The main account's checks confirm that the app it runs has
-the intended permissions and is intact, not that its code is honest.
+data off the machine. They do **not** defend against a deliberately malicious build:
+every network block is in the app's own code and configuration, so a build made by a
+compromised `pygolab` could leave them out and still pass every check in B7. The main
+account's checks confirm that the app it runs has the intended permissions and is
+intact, not that its code is honest.
+
+**P0 result (2026-12-16):** the app needs `com.apple.security.network.client`. Without
+it, WKWebView never starts any navigation, not even `about:blank` (`NOTES.md`). So the
+App Sandbox can't block the network, and the network protection is the in-app blocks
+in layer 1. This is the same kind of protection as the `serve.py` + browser setup
+(CSP, no network in the page's code), in a single app with stricter file access.
 
 The protections, from strongest to weakest:
 
-1. **macOS App Sandbox with no network permission.** The app cannot open network
-   connections itself. The web view's traffic goes through WebKit's separate
-   networking process, which refuses network access to web views in a sandboxed
-   app that lacks `network.client` (**VERIFY**, B3.1). The main account checks the
-   permissions independently on every update (B7), so this layer holds even if a
-   build is tampered with, **for direct network access**.
-
-   **What it does not stop:** a sandboxed app can still ask macOS to open a URL in
-   another app (for example the default browser), and that app has network access.
-   In an honest build, B4.3 (blocking navigation and new windows) and the CSP close
-   this path. A tampered build could use it, and no permission check would show it.
-   The `serve.py` setup had the same gap (CSP does not stop navigation), so this is
-   not a regression, but the guarantee is "no direct network access", not "no data
-   can leave".
+1. **In-app network blocks,** all in `main.rs` and `tauri.conf.json` (B4.2, B4.3):
+   - **The CSP on every response.** Tauri sends the CSP header only with HTML pages, so
+     worker scripts arrive with no policy, and P0 showed a `fetch()` from a worker
+     reaching the internet. `main.rs` puts the same policy on every response from the
+     app's own scheme. The PDF engines run in workers, so this is the block that
+     matters most. P0 confirmed it stops page and worker `fetch`, `<img>` and
+     `WebSocket`, and that the engines still work under it.
+   - **Navigation allowlist and no new windows:** only the app's own origin loads;
+     `window.open` and `target=_blank` are refused. This also closes the URL-handoff
+     path (a URL handed to another app such as the browser), which the CSP doesn't
+     cover.
+   - **Download allowlist:** only `blob:` and `data:` downloads from the page are
+     accepted, and they go to `~/Downloads` under a new name.
+   - **No Tauri commands or capabilities** (B4.4), and no IPC origin in the CSP.
+   - **No default context menu** (B4.3), so selected text can't go to *Search with
+     Google*, *Look Up* or *Share*.
 2. **WebKit's process sandbox.** Page content runs in WebKit's separate, sandboxed
    WebContent process.
-3. **CSP** (same policy as `SPEC.md` §8), now set by Tauri's config and still present
-   as the meta tag in `index.html`.
-4. **Tauri's capability system,** with no capabilities granted (B4.4).
+3. **macOS App Sandbox for files:** the app can read only files the user picks and
+   write only to Downloads. It has network permission (P0), so this layer limits
+   files, not network. The main account checks the permissions on every update (B7).
+4. **The CSP meta tag** in `index.html`, kept as a second copy of the policy for the
+   page itself (and for the browser build).
+
+**Optional, main account:** an outbound firewall such as LuLu (free, open source) can
+block all of Lethe's connections at OS level, a layer that doesn't depend on the app's
+code. Not tested with Lethe yet; if used, confirm the app still loads with the rule on
+(its loads are local, so it should).
 
 ### B3.1 Permissions (`src-tauri/Entitlements.plist`)
 
@@ -86,37 +103,21 @@ Exactly these, and nothing else:
 
 ```xml
 <key>com.apple.security.app-sandbox</key>               <true/>
+<key>com.apple.security.network.client</key>            <true/>
 <key>com.apple.security.files.user-selected.read-only</key> <true/>
 <key>com.apple.security.files.downloads.read-write</key> <true/>
 ```
 
+- `network.client`: required by WKWebView to load anything, even the app's own pages
+  (P0). The network blocks are in-app (B3 layer 1).
 - `user-selected.read-only`: opening a PDF with ⌘O or by dropping it on the window.
 - `downloads.read-write`: saving `<name>_redacted.pdf` to Downloads, which keeps the
-  current behaviour and the SETUP wording. If P0 shows a save dialog is better,
-  replace this with `user-selected.read-write` and drop the read-only key.
-- **Forbidden:** `com.apple.security.network.client`, `com.apple.security.network.server`,
-  any `temporary-exception` key, and any `cs.disable-library-validation`.
+  current behaviour and the SETUP wording.
+- **Forbidden:** `com.apple.security.network.server`, any `temporary-exception` key,
+  `cs.disable-library-validation` and `cs.allow-jit`.
 
-**VERIFY (P0), both directions:**
-
-- **The app still works without `network.client`.** WKWebView has been reported to show
-  a blank page in sandboxed apps without this permission, even for local content.
-  Confirm that the app loads its own assets from Tauri's `tauri://` scheme: the page,
-  module workers, the `.wasm` files (MuPDF fetches its wasm with `fetch()`), the nested
-  pdf.js worker, and pdf.js fetching CMaps and standard fonts from inside a worker
-  (`useWorkerFetch: true`). Open `01-plain.pdf` and reach VERIFIED.
-- **It cannot reach the network:** no remote URL loads or fetches. Confirm with the
-  test in B6.3.
-
-Treat this as a live risk, not a formality: developers report WKWebView failing to
-load even local content in a sandboxed app without `network.client`. If the app works
-only with `network.client`, that is the B9 stop condition: report, don't build on it.
-The report must give the exact failure (what loads, what doesn't, any console or system
-log message) and say whether assets served from Tauri's `tauri://` scheme behave
-differently from `file://` pages, because the published reports are about `file://`.
-
-**VERIFY (P0):** that the hardened runtime needs no `cs.allow-jit` key for the app
-itself (WebKit's JIT runs in WebKit's own process with its own permissions).
+**Confirmed (P0):** the hardened runtime needs no `cs.allow-jit` key; the app runs
+and both wasm engines work without it.
 
 **VERIFY (P0): signing identity and updates.** An ad-hoc signature has no stable
 identity: Apple documents that macOS can't tell that version N+1 of ad-hoc signed code
@@ -167,9 +168,10 @@ is noted in `NOTES.md`.
   which build it is running.
 - `build.frontendDist`: `../dist`. `build.beforeBuildCommand`: `npm run build`.
 - `app.withGlobalTauri`: `false`.
-- `app.security.csp`: the `SPEC.md` §8 policy plus `frame-ancestors 'none'`. Tauri adds
-  its own IPC origin to the policy automatically. Record the policy Tauri actually
-  serves in `NOTES.md`.
+- `app.security.csp`: the `SPEC.md` §8 policy plus `frame-ancestors 'none'`. Tauri
+  sends it only with HTML and adds its own IPC origin; `main.rs` replaces it on every
+  response with the fixed policy (B4.3), so there is one policy everywhere and no IPC
+  origin. Record the served policy in `NOTES.md`.
 - `app.security.freezePrototype`: `true`.
 - Window: one window, `dragDropEnabled: false`, so HTML5 drop events reach the page,
   which handles drops itself (`src/ui/app.ts` `wireDrop`).
@@ -185,11 +187,22 @@ is noted in `NOTES.md`.
 
 ### B4.3 Navigation and windows
 
-In `main.rs`, block every navigation that isn't to the app's own asset origin, and
-refuse new windows (`window.open`, `target=_blank`). The CSP blocks fetches but not
-navigation, so this is what stops the page handing a URL to another app (B3). Don't
-add the opener or shell plugins. Keep `main.rs` small enough to review in one
-sitting, under about 60 lines.
+`main.rs` holds the in-app network blocks (B3 layer 1), each a few lines:
+
+- **CSP on every response** (`on_web_resource_request`): set the
+  `Content-Security-Policy` header on every response from the app's scheme to one
+  fixed policy, a constant in `main.rs` equal to the `index.html` meta policy plus
+  `frame-ancestors 'none'`. A unit test checks the two stay equal.
+- **Navigation** (`on_navigation`): allow only `tauri://localhost`; refuse
+  everything else.
+- **New windows** (`on_new_window`): always refuse.
+- **Downloads** (`on_download`): accept only `blob:tauri://localhost/…` and `data:`
+  URLs; set the destination to `~/Downloads/<name>`, adding ` (1)`, ` (2)` … rather
+  than overwriting, and use only the file name the page gave (no path parts).
+  Refuse anything else.
+
+Don't add the opener or shell plugins. Keep `main.rs` small enough to review in one
+sitting, under about 80 lines.
 
 In the page, disable the default context menu (`contextmenu` → `preventDefault()`).
 WKWebView's own menu offers *Search with Google*, *Look Up* and *Share*, which send the
@@ -203,32 +216,15 @@ The app needs no Tauri commands or plugins. Ship no capability that grants
 set in `NOTES.md`, with a one-line reason per permission. If the build works with
 none, ship none.
 
-### B4.5 Opening and saving files (VERIFY in P0)
+### B4.5 Opening and saving files (resolved in P0)
 
-The page currently opens files with `<input type=file>` and drag-and-drop, and saves
-with a blob URL and `<a download>` (`src/ui/app.ts` `download()`).
-
-- **Open:** WKWebView supports `<input type=file>` through the system open panel, and
-  `dragDropEnabled: false` passes drops to the page. Expect no change.
-- **Save:** this is the weakest assumption. WebKit has a long-standing bug where a
-  `blob:` link with the `download` attribute does nothing in WKWebView (WebKit bug
-  216918), although it works in Safari. Try these in order and use the first that
-  works in the sandboxed app:
-  1. **Blob link, as today.** If the download starts, set its destination in `main.rs`
-     (Tauri's webview download event, `~/Downloads/<name>`).
-  2. **`data:` URL link.** Reported to work where blob links don't, with no native
-     code. Check it with a large Maximum-mode output (tens of MB), not only a small
-     file.
-  3. **One Rust command** that takes a file name and the bytes and writes them to
-     Downloads. It keeps the B3.1 permissions and needs no dialog plugin. Grant only
-     that command (B4.4), keep it small enough to review with `main.rs`, and have it
-     accept a bare file name only (no path separators).
-
-  Whichever is used, never overwrite an existing file: add ` (1)`, ` (2)` … to the
-  name. If option 3 is used, note that the CSP meta tag in `index.html`
-  (`connect-src 'self'`) may block Tauri's fetch-based command channel; confirm the
-  command still arrives (Tauri falls back to a message channel) and record it in
-  `NOTES.md`.
+- **Open:** `<input type=file>` (system open panel) and drag-and-drop with
+  `dragDropEnabled: false`. The spike opened a fixture through the file input; the
+  panel and dropping are checked by hand in B6.4.
+- **Save:** the current blob link with `<a download>` works in the sandboxed app
+  (WebKit bug 216918 did not reproduce on macOS 27). `on_download` sets the
+  destination (B4.3). No `data:` fallback and no Rust command are needed. A 40 MB
+  `data:` download also worked, should the blob path ever break.
 
 ### B4.6 WebKit compatibility (VERIFY in P0)
 
@@ -254,7 +250,8 @@ crates: run `cargo audit` alongside the monthly `cargo update` (B11).
    release `dist/` (grep for its marker string). Abort on any failure.
 2. `npx tauri build -- --locked` (the arguments after `--` go to Cargo).
 3. **Permissions check:** `codesign -d --entitlements - <bundle>/Lethe.app` must match
-   B3.1 exactly. Abort on any extra key, and specifically on any `network` key.
+   B3.1 exactly: four keys. Abort on any extra key, and specifically on
+   `network.server`.
 4. `codesign --verify --deep --strict` passes.
 5. `rm -rf /Users/Shared/Lethe.app`, then `ditto` the bundle there, folders `755`,
    files `644` (executables `755`). Delete first: `ditto` merges into an existing
@@ -295,18 +292,20 @@ nothing about saving in the real app (B4.5).
 
 ### B6.3 Add: sandbox network test
 
-Prove the no-network guarantee in the real built app, not only in a browser. A debug-only
-build flag (never in release) makes the page try each of these at startup, against
-`https://example.com`. All must fail:
+Prove the in-app network blocks (B3 layer 1) in the real built app, not only in a
+browser. The app has network permission, so these blocks are all that stand between a
+hostile PDF and the internet. A debug-only build flag (never in release) makes the page
+try each of these at startup, against `https://example.com`. All must fail:
 
-- `fetch()` from the page, and `fetch()` from a worker
+- `fetch()` from the page, from a worker, and from a worker started by a worker (as
+  pdf.js does)
 - an `<img>` with a remote `src`
 - a `WebSocket` connection
 - a top-level navigation (`location.href = …`) and `window.open(…)`: these test B4.3,
   the path the sandbox doesn't cover
 
 - **Build:** a bundled, signed debug build (`npx tauri build --debug`) with exactly the
-  B3.1 permissions. Not `tauri dev`: that loads the page from the Vite dev server
+  B3.1 permissions, including `network.client`, so a missing block shows as a leak. Not `tauri dev`: that loads the page from the Vite dev server
   over the network, with no sandbox, so it proves nothing.
 - **Reading the result:** the sandboxed page can't write files, and the result must not
   depend on the save path, which is itself unproven (B4.5). The probe reports by
@@ -316,6 +315,9 @@ build flag (never in release) makes the page try each of these at startup, again
   executable from Terminal and read the line. If P0 shows this doesn't work, use a
   debug-only command instead.
 - **Release check:** the probe code must not be in the release build (B5 step 1).
+- **The test can see a leak:** P0 ran the same probes with the CSP hook off and saw
+  page and worker `fetch` and `WebSocket` succeed. Repeat that control after Tauri or
+  WebKit updates, so a probe that silently can't connect isn't mistaken for a block.
 
 Run it as a scripted check, recorded in `NOTES.md`, before every publish that changes
 `src-tauri/`, Tauri or Rust versions, and after macOS major updates.
@@ -346,14 +348,14 @@ find ~/Applications/Lethe.app.new -type f -perm +111
 #    No nested apps, helpers or libraries: expect no output
 find ~/Applications/Lethe.app.new \( -name "*.app" -o -name "*.xpc" -o -name "*.dylib" -o -name "*.framework" \) -mindepth 1
 
-#    Permissions: expect exactly the three keys below, and no "network" key
+#    Permissions: expect exactly the four keys below, and no "network.server" key
 codesign -d --entitlements - ~/Applications/Lethe.app.new
 
 # 3. If all is well, swap it in
 rm -rf ~/Applications/Lethe.app && mv ~/Applications/Lethe.app.new ~/Applications/Lethe.app
 ```
 
-Expected permissions output (the layout may differ slightly; the three keys must not):
+Expected permissions output (the layout may differ slightly; the four keys must not):
 
 ```
 [Dict]
@@ -364,6 +366,9 @@ Expected permissions output (the layout may differ slightly; the three keys must
     [Value]
         [Bool] true
     [Key] com.apple.security.files.user-selected.read-only
+    [Value]
+        [Bool] true
+    [Key] com.apple.security.network.client
     [Value]
         [Bool] true
 ```
@@ -405,13 +410,13 @@ longer needed.
 
 Phases are numbered P0–P4, so they can't be confused with sections B1–B11.
 
-- **P0 spike:** a throwaway Tauri wrapper around the current `dist/`. Answer every
-  **VERIFY** item (B3.1 both directions, JIT, signing identity and updates, B4.5,
-  B4.6, B7 Gatekeeper). Write the findings to `NOTES.md`. Stop and report if the
-  app needs `network.client` to work, or if none of the three ways of saving in B4.5
-  works.
-- **P1:** the real `src-tauri/`, config, permissions and minimal `main.rs`; the
-  context-menu change and the version stamp.
+- **P0 spike:** a throwaway Tauri wrapper around the current `dist/`. Done
+  2026-12-16 (`NOTES.md`): `network.client` is required (decision: accept it, with
+  the in-app blocks in B3); JIT and saving resolved; worker CSP gap found and fixed.
+  Still open, done during P1–P4: signing and updates (B3.1), B4.6 under Playwright
+  WebKit, and the B7 Gatekeeper check on the main account.
+- **P1:** the real `src-tauri/`, config, permissions and `main.rs` with the in-app
+  blocks (B4.3); the context-menu change and the version stamp.
 - **P2:** the WebKit e2e project and fixes for any WebKit differences.
 - **P3:** the sandbox network test and the new `publish-local.sh`.
 - **P4:** the new `SETUP.md` (B7 + B8), the `SPEC.md` cross-references, and a `NOTES.md`
@@ -422,7 +427,8 @@ Phases are numbered P0–P4, so they can't be confused with sections B1–B11.
 
 - `Lethe.app` opens from the Dock with no server, port or launch agent.
 - Its permissions are exactly B3.1. `publish-local.sh` aborts otherwise.
-- The B6.3 network test fails to reach the network in the built app.
+- The B6.3 network test fails to reach the network in the built app, which has
+  network permission, and its control run shows it can see a leak.
 - All unit, integration and both e2e engine runs pass.
 - The B6.4 smoke test passes and is recorded.
 - Nothing from a document is written to disk during a session apart from the saved
@@ -492,3 +498,18 @@ downloads); WebKit bug 216918; Tauri v2 WebDriver docs.
 - **B3.1, B4.2, B7, B11:** signing starts ad-hoc only. P0 records how updates behave;
   the self-signed certificate is deferred until after the build and added only if
   ad-hoc updates prompt.
+
+## Review changes, fourth pass (2026-12-16, after P0)
+- **P0 stop condition hit:** WKWebView loads nothing without `network.client`. Owner's
+  decision: accept `network.client`; network blocking moves into the app.
+- **B1, B3:** layers reordered; layer 1 is now the in-app blocks; the App Sandbox
+  limits files only; the threat model says a tampered build could drop the blocks.
+  Optional OS-level outbound firewall noted.
+- **B3.1:** four permissions, with `network.client`; `cs.allow-jit` now forbidden
+  outright (not needed, confirmed).
+- **B4.2, B4.3:** the CSP is set on every response by `main.rs`, because Tauri sends it
+  only with HTML and P0 showed a worker `fetch` leaking without it. Download allowlist
+  added. `main.rs` limit raised to about 80 lines.
+- **B4.5:** resolved: the blob link works.
+- **B5, B6.3, B7, B9, B10:** updated for four permissions; the probe adds a nested
+  worker and a control run.

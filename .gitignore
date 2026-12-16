@@ -6,3 +6,7 @@ test-results/
 playwright-report/
 spike/browser/public/
 .DS_Store
+spike/tauri/src-tauri/target/
+spike/tauri/src-tauri/gen/
+spike/tauri/web/
+spike/tauri/src-tauri/icons/

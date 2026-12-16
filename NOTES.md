@@ -97,3 +97,61 @@ Found on the main account with a real PDF (normal mode failed with `object N: un
 | `npm run e2e` (Playwright, built app under `serve.py`) | 5/5 pass: full session with 0 external requests and 0 CSP violations; deliberate `fetch('https://example.com')` blocked; no needle in localStorage, sessionStorage, IndexedDB or Cache Storage; 0 service workers; original byte-identical; failing gate shows NOT SAVED with no Download; encrypted PDF with password → unencrypted output; Maximum mode → `_redacted_max.pdf` with no text |
 | `publish-local.sh` | aborts on a failing test (exit 1, nothing published); aborts on a missing CSP meta tag (nothing published); normal run publishes with dirs 755, files 644 |
 | §13.2 Acrobat Reader / Preview | **owner to confirm once** |
+
+## Spec B, P0 spike (2026-12-16): stopped at the B3.1 stop condition
+
+Spike: `spike/tauri/` (throwaway). Tauri 2.13.1 (tauri-cli 2.13.1, wry 0.58.2), Rust
+1.100.1, macOS 27.0.1, ad-hoc signed, hardened runtime, `incognito: true`. The spike
+wraps the current `dist/` plus a self-driving script (`driver.js`) that runs the B6.3
+network probes, opens `01-plain.pdf`, marks `SECRET-7Q4X`, redacts, saves (blob link,
+`data:` link, a 40 MB `data:` link), then tries `window.open`, a `target=_blank`
+link and a top-level navigation. It reports through navigations that `main.rs` prints.
+It was run from Terminal (`Contents/MacOS/lethe-spike`), so the sandbox was active
+(HOME = `~/Library/Containers/com.lethe.spike/Data`).
+
+**Result: the app does not work without `com.apple.security.network.client`.**
+
+| Build | Permissions | What happened |
+|---|---|---|
+| A | B3.1 exactly, CSP on | Window opens; the web view never starts a navigation. No navigation, page-load or script event in 280 s. |
+| B | B3.1 exactly, no CSP | Same as A. |
+| B, start page `about:blank` | B3.1 exactly | Same: not even `about:blank` starts loading. |
+| Control | B3.1 + `network.client` | Everything works (below). |
+
+- The failure is not specific to Tauri's `tauri://` scheme or to `file://`: with no
+  network permission, WKWebView never begins *any* navigation, so the scheme question in
+  B3.1 doesn't arise. No error reaches the app; the system log couldn't be read from
+  this shell (`log show`: "Operation not permitted"), so there is no WebKit message to
+  quote. The likely cause is that every WKWebView load goes through WebKit's Networking
+  process, which a sandboxed app without `network.client` can't use.
+- Control build (with `network.client`), for reference:
+  - all assets, module workers, the nested pdf.js worker, both wasm engines and
+    worker fetches load from `tauri://localhost`; `01-plain.pdf` reaches **Verified**
+    in about 0.4 s; `freezePrototype: true` broke nothing;
+  - saving: the **blob link works** (WebKit bug 216918 did not reproduce), and so do a
+    `data:` link and a 40 MB `data:` link; `on_download` puts them in `~/Downloads`
+    (the container's `Downloads` is a link to the real one); the saved file has no
+    needle;
+  - network probes: page `fetch` and worker `fetch` **LOADED**, `WebSocket` **OPEN**
+    (no CSP in that build), so the probe detects a leak when one is possible;
+  - `window.open`, the `target=_blank` link and `location.href` to example.com were
+    all blocked by `on_new_window` / `on_navigation`.
+- Not reached, because of the stop: JIT check in a working no-network build, the B7
+  Gatekeeper and update checks on the main account, B4.6 under Playwright WebKit.
+
+### P0 follow-up: network permission accepted; worker CSP gap (2026-12-16)
+
+Owner's decision: accept `network.client` and block the network in the app (SPEC_B B3).
+A further run, with `network.client` **and** the real CSP (Tauri config + meta tag):
+
+- page `fetch`, `<img>` and `WebSocket` were blocked, **but `fetch()` from a worker
+  reached example.com.** Cause: Tauri adds the `Content-Security-Policy` header only to
+  HTML responses (`tauri-2.13.1/src/protocol/tauri.rs`, `asset.csp_header`), and a
+  worker takes its policy from its own script's response, so worker scripts ran with
+  no CSP. The PDF engines run in workers, so this was a real leak path.
+- **Fix:** `on_web_resource_request` in `main.rs` sets one fixed policy (the meta policy
+  plus `frame-ancestors 'none'`) on every response. Re-run: page `fetch`, worker
+  `fetch`, `<img>` and `WebSocket` all blocked; `01-plain.pdf` still reaches Verified
+  (all four workers and both wasm files load under the policy); blob and `data:`
+  downloads still work; `window.open`, `target=_blank` and `location.href` still
+  blocked.
