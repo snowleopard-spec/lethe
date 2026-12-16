@@ -46,6 +46,9 @@ const CASES: Case[] = [
   { file: '25-background-rules.pdf', marks: [{ find: SECRET }] },
   { file: '26-encrypted.pdf', marks: [{ find: SECRET }], password: PASSWORD },
   { file: '27-font-only-secret.pdf', marks: [{ find: SECRET }], extra: (out) => expect(fontNames(out)).not.toContain('Courier') },
+  { file: '28-indirect-widths.pdf', marks: [{ find: SECRET }] },
+  { file: '29-cid-font.pdf', marks: [{ find: SECRET }] },
+  { file: '30-devicen-process.pdf', marks: [{ find: SECRET }] },
 ];
 
 export function curvesInFile(bytes: Uint8Array): number {

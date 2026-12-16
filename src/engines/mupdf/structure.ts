@@ -44,8 +44,12 @@ export const ALLOW: Record<string, Set<string>> = {
   iccstream: set(...STREAM, 'N', 'Alternate', 'Range'),
   cscalib: set('WhitePoint', 'BlackPoint', 'Gamma', 'Matrix', 'Range'),
   devicenattrs: set('Subtype', 'Colorants', 'Process', 'MixingHints'),
+  devicenprocess: set('ColorSpace', 'Components'),
+  mixinghints: set('Solidities', 'PrintingOrder', 'DotGain'),
+  fontstyle: set('Panose'),
   jbig2globals: set(...STREAM),
   lookup: set(...STREAM),
+  // Halftone type 5 (colorant-keyed sub-halftones) is not allowed: its keys are colorant names.
   halftone: set('Type', 'HalftoneType', 'HalftoneName', 'Frequency', 'Angle', 'SpotFunction', 'AccurateScreens', 'TransferFunction', 'Width', 'Height', 'Width2', 'Height2', 'Xsquare', 'Ysquare', ...STREAM),
 };
 
@@ -120,7 +124,7 @@ class Walker {
       resources: { Font: 'dict:font', XObject: 'dict:xobject', ExtGState: 'dict:extgstate', ColorSpace: 'dict:colorspace', Pattern: 'dict:pattern', Shading: 'dict:shading', Properties: 'dict:properties' },
       font: { FontDescriptor: 'fontdescriptor', Encoding: 'encoding', ToUnicode: 'cmap', DescendantFonts: 'font', CharProcs: 'dict:content', Resources: 'resources' },
       cidfont: { FontDescriptor: 'fontdescriptor', CIDSystemInfo: 'cidsysteminfo', CIDToGIDMap: 'fontfile' },
-      fontdescriptor: { FontFile: 'fontfile', FontFile2: 'fontfile', FontFile3: 'fontfile', CIDSet: 'fontfile', FD: 'dict:fontdescriptor', Style: 'skip-dict' },
+      fontdescriptor: { FontFile: 'fontfile', FontFile2: 'fontfile', FontFile3: 'fontfile', CIDSet: 'fontfile', FD: 'dict:fontdescriptor', Style: 'fontstyle' },
       cmap: { UseCMap: 'cmap', CIDSystemInfo: 'cidsysteminfo', DecodeParms: 'decodeparms' },
       image: { ColorSpace: 'colorspace', Mask: 'image', SMask: 'image', DecodeParms: 'decodeparms' },
       form: { Resources: 'resources', Group: 'group', DecodeParms: 'decodeparms' },
@@ -134,12 +138,24 @@ class Walker {
       fontfile: { DecodeParms: 'decodeparms' },
       iccstream: { Alternate: 'colorspace', DecodeParms: 'decodeparms' },
       decodeparms: { JBIG2Globals: 'jbig2globals' },
-      devicenattrs: { Colorants: 'dict:colorspace', Process: 'skip-dict', MixingHints: 'skip-dict' },
-      halftone: { SpotFunction: 'function', TransferFunction: 'function' },
+      devicenattrs: { Colorants: 'dict:colorspace', Process: 'devicenprocess', MixingHints: 'mixinghints' },
+      devicenprocess: { ColorSpace: 'colorspace' },
+      mixinghints: { DotGain: 'dict:function', Solidities: 'datadict' },
+      halftone: { SpotFunction: 'function', TransferFunction: 'function', DecodeParms: 'decodeparms' },
+      jbig2globals: { DecodeParms: 'decodeparms' },
+      lookup: { DecodeParms: 'decodeparms' },
     };
     const target = map[kind]?.[key];
-    if (!target || target === 'skip') return;
-    if (target === 'skip-dict') { this.visitGenericValues(val); return; }
+    if (target === 'skip') return;
+    if (!target) { this.visitData(val, `${where}/${key}`); return; }
+    if (target === 'datadict') {
+      // A dictionary keyed by free-form names (e.g. colorants) whose values are plain data.
+      if (val.isIndirect()) this.reached.add(val.asIndirect());
+      const r = val.resolve();
+      if (!r.isDictionary()) { this.visitData(val, `${where}/${key}`); return; }
+      r.forEach((v, k) => this.visitData(v, `${where}/${key}/${String(k)}`));
+      return;
+    }
     if (target.startsWith('dict:')) {
       const sub = target.slice(5);
       const r = val.resolve();
@@ -154,9 +170,24 @@ class Walker {
     this.visit(val, target, `${where}/${key}`);
   }
 
-  /** Mark objects reachable through a dictionary we do not type (e.g. /Style), checking nothing. */
-  visitGenericValues(val: mupdf.PDFObject): void {
-    if (val.isIndirect()) this.reached.add(val.asIndirect());
+  /**
+   * An allowed key with no child rule holds plain data: numbers, names, strings, booleans and
+   * arrays of them (/Widths, /W, /Differences, /FontBBox, /Length …). Its indirect parts are
+   * reached, but a dictionary or stream found there fails, so nothing can hide under a data
+   * key and skip the per-kind allowlists.
+   */
+  visitData(o: mupdf.PDFObject, where: string, depth = 0): void {
+    if (depth > 32) { this.fail({ message: `${where}: data nested too deeply` }); return; }
+    if (o.isIndirect()) {
+      const num = o.asIndirect();
+      if (this.seen.has(`${num}:data`)) return;
+      this.seen.add(`${num}:data`);
+      this.reached.add(num);
+      where = `object ${num}`;
+    }
+    const r = o.resolve();
+    if (r.isArray()) { for (let i = 0; i < r.length; i++) this.visitData(r.get(i), where, depth + 1); return; }
+    if (r.isDictionary()) this.fail({ message: `${where}: dictionary or stream under a data key` });
   }
 }
 
@@ -203,7 +234,10 @@ export function checkStructure(bytes: Uint8Array, opts: StructureOptions): GateD
       if (!ALLOW.trailer.has(key)) { fail({ message: `trailer: unexpected key /${key}` }); return; }
       if (key === 'Info') {
         if (v.isIndirect()) w.reached.add(v.asIndirect());
-        v.resolve().forEach((_x, ik) => { if (String(ik) !== 'Producer') fail({ message: `Info: key /${String(ik)} (only /Producer is allowed)` }); });
+        v.resolve().forEach((x, ik) => {
+          if (String(ik) !== 'Producer') fail({ message: `Info: key /${String(ik)} (only /Producer is allowed)` });
+          else w.visitData(x, 'Info/Producer');
+        });
       } else if (key === 'Root') w.visit(v, 'catalog', 'catalog');
     });
     for (const [num, ref] of all) {

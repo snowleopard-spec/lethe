@@ -78,12 +78,22 @@ Runtime: Node 24.14, npm 11.9. pdf.js `cmaps/` and `standard_fonts/` are copied 
 10. **Workers are terminated per document.** Opening another PDF terminates all three workers and starts new ones, so no state of the previous document survives in engine memory.
 11. **Fixture 24 (vector signature) test box.** The test's "box fully covering" case uses a box about 30 pt wider than the curve on each side, because of the miter rule above. The small-box case fails the gate with the B3 message as intended.
 
+## Check C walk: data keys and typed sub-dictionaries (2026-12-16)
+
+Found on the main account with a real PDF (normal mode failed with `object N: unreachable leftover object`; Maximum mode passed). Diagnosis and fix brief: `/Users/Shared/lethe-fix-structure-walk.md`.
+
+- **Bug:** the rule-3 walk only followed keys with a child rule. An allowed key without one (font `/Widths`, CID `/W`, stream `/Length`, …) whose value was an **indirect** object never marked that object reached, so a legitimate, in-use object was reported as a leftover. MuPDF's own `addFont()` writes `/W` indirectly, and Word, pdfTeX and print-to-PDF often write `/Widths` that way.
+- **Fix:** an allowed key with no child rule is walked as plain data (`Walker.visitData`). Indirect objects inside it are reached, but a dictionary or stream found there fails (`dictionary or stream under a data key`), so nothing can hide under a data key.
+- **Same bug, one level down:** the old `skip-dict` targets (`/Style`, DeviceN `/Process`, `/MixingHints`) only marked the top object, so an indirect `/Process /ColorSpace` (common in print PDFs) also showed as a leftover. These are now typed kinds with their own allowlists: `fontstyle` (`Panose`), `devicenprocess` (`ColorSpace`, `Components`), `mixinghints` (`Solidities`, `PrintingOrder`, `DotGain`). `/Solidities` is a name-keyed dictionary of numbers (`datadict` rule); `/DotGain` maps colorants to functions. An indirect `/Producer` in `/Info` is now reached too, and `/DecodeParms` has a rule on `lookup`, `jbig2globals` and `halftone` streams.
+- **Tests:** fixtures 28 (simple font, indirect `/Widths`), 29 (CID font as `addFont()` writes it) and 30 (DeviceN with indirect `/Process` parts), in both modes. `tests/unit/structure.test.ts` has 6 positive cases and 4 that must still fail: a genuine orphan, a dictionary under `/Widths`, a stream nested in an array under a data key, and an unknown key in `/Process`. All 11 new normal-mode cases fail with the old walk and pass with the fix.
+- **Side finding (not changed):** for fixture 29's font, MuPDF's generated ToUnicode maps the hyphen glyph to U+00AD, which normalisation drops (§6.2), so *Find* for `SECRET-7Q4X` finds nothing in that font. This fails visibly ("No matches"), not silently. Real producers normally map the hyphen to U+002D, so the fixture keeps the secret in Helvetica.
+
 ## Verification status (2026-12-15)
 
 | Check | Result |
 |---|---|
 | `tsc -p .` (strict) | clean |
-| `npm test` (Vitest: unit, all 27 fixtures in normal and Maximum mode, 11 negative tests) | 86/86 pass, ~14 s |
+| `npm test` (Vitest: unit, all 30 fixtures in normal and Maximum mode, 11 negative tests, structure-walk tests) | 102/102 pass (2026-12-16) |
 | `npm run e2e` (Playwright, built app under `serve.py`) | 5/5 pass: full session with 0 external requests and 0 CSP violations; deliberate `fetch('https://example.com')` blocked; no needle in localStorage, sessionStorage, IndexedDB or Cache Storage; 0 service workers; original byte-identical; failing gate shows NOT SAVED with no Download; encrypted PDF with password → unencrypted output; Maximum mode → `_redacted_max.pdf` with no text |
 | `publish-local.sh` | aborts on a failing test (exit 1, nothing published); aborts on a missing CSP meta tag (nothing published); normal run publishes with dirs 755, files 644 |
 | §13.2 Acrobat Reader / Preview | **owner to confirm once** |

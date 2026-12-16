@@ -274,6 +274,52 @@ def('27-font-only-secret.pdf', () => save(mdoc([{
   content: [line(72, 720, 'Only the secret uses Courier.'), line(72, 660, SECRET, 12, 'F2'), line(72, 630, 'Ordinary closing line.')].join('\n'),
 }])));
 
+// 28–30: indirect objects under data keys and typed sub-dictionaries (Check C walk, see NOTES.md).
+def('28-indirect-widths.pdf', () => save(mdoc([{
+  fonts: ({ doc }) => {
+    const font = new mupdf.Font('Times-Roman');
+    const ref = doc.addSimpleFont(font);
+    const f = ref.resolve();
+    const w = doc.newArray();
+    for (let c = 32; c <= 126; c++) w.push(Math.round(font.advanceGlyph(font.encodeCharacter(c)) * 1000));
+    f.put('FirstChar', 32);
+    f.put('LastChar', 126);
+    f.put('Widths', doc.addObject(w)); // indirect, as Word, pdfTeX and print-to-PDF often write it
+    return { F2: ref };
+  },
+  content: [line(72, 720, 'Simple font with an indirect width table.'), line(72, 660, `Account holder: ${SECRET} (confidential)`, 12, 'F2'), line(72, 630, 'Another ordinary line after the secret.', 12, 'F2')].join('\n'),
+}]), 'garbage=4,compress'));
+
+def('29-cid-font.pdf', () => {
+  const font = new mupdf.Font('LiberationSans', TTF);
+  const hex = (s) => '<' + [...s].map((c) => font.encodeCharacter(c).toString(16).padStart(4, '0')).join('') + '>';
+  return save(mdoc([{
+    fonts: ({ doc }) => ({ F2: doc.addFont(font) }), // CID font; MuPDF writes /W as an indirect object
+    // The CID font carries the surviving text, so it (and its indirect /W) stays in the output.
+    // The secret itself is in Helvetica: MuPDF's generated ToUnicode for this font maps the
+    // hyphen glyph to U+00AD, which normalisation drops, so the needle could not match there.
+    content: [
+      `BT /F2 12 Tf 72 720 Td ${hex('Embedded CID font as MuPDF writes it.')} Tj ET`,
+      `BT /F2 12 Tf 72 690 Td ${hex('This line is ordinary and must survive.')} Tj ET`,
+      line(72, 660, `Account holder: ${SECRET} (confidential)`),
+      `BT /F2 12 Tf 72 630 Td ${hex('Another ordinary line after the secret.')} Tj ET`,
+    ].join('\n'),
+  }]), 'garbage=4,compress');
+});
+
+def('30-devicen-process.pdf', () => save(mdoc([{
+  res: ({ doc }) => {
+    const tint = doc.addObject({ FunctionType: 2, Domain: [0, 1], C0: [0, 0, 0, 0], C1: [0, 0.6, 1, 0], N: 1 });
+    const attrs = {
+      Subtype: 'DeviceN',
+      Process: doc.addObject({ ColorSpace: doc.addObject(doc.newName('DeviceCMYK')), Components: ['Cyan', 'Magenta', 'Yellow', 'Black'] }),
+      MixingHints: { Solidities: { Spot: 0.5 }, PrintingOrder: ['Spot'] },
+    };
+    return { ColorSpace: { CS1: doc.addObject([doc.newName('DeviceN'), [doc.newName('Spot')], doc.newName('DeviceCMYK'), tint, attrs]) } };
+  },
+  content: ['q /CS1 cs 1 scn 60 540 200 40 re f Q', body()].join('\n'),
+}]), 'garbage=4,compress'));
+
 for (const [file, build] of Object.entries(fixtures)) {
   write(file, await build());
 }
