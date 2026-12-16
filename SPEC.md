@@ -1,5 +1,10 @@
 # Lethe — Build Spec
 
+> **Amended by `SPEC_B.md`** (standalone macOS app, Tauri): it replaces §2 (workflow),
+> §8 (CSP layer 2: the CSP is now also set by the app on every response) and §9
+> (serving and install: `Lethe.app` instead of `serve.py`), and the related tests and
+> acceptance criteria. Everything else here still applies.
+
 > Audience: an LLM coding agent (Claude Code) building this project from scratch.
 > Read the whole spec before writing code. Where the spec says **MUST**, treat it as a hard requirement; where it says **SHOULD**, deviate only with a stated reason in the PR/commit message.
 > If a library API named here differs in the installed version, adapt to the real API, keep the behaviour, and note the difference in `NOTES.md`.

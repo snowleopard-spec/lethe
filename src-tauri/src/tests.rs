@@ -1,0 +1,38 @@
+use super::*;
+
+#[test]
+fn downloads_only_from_own_blobs_and_data() {
+    let ok = |s: &str| allowed_download(&Url::parse(s).unwrap());
+    assert!(ok("blob:tauri://localhost/2f0c-11"));
+    assert!(ok("data:application/pdf;base64,AAAA"));
+    assert!(!ok("https://example.com/a.pdf"));
+    assert!(!ok("blob:https://example.com/2f0c"));
+    assert!(!ok("tauri://localhost/fixture.pdf"));
+}
+
+#[test]
+fn navigation_only_to_own_origin() {
+    let ok = |s: &str| own_origin(&Url::parse(s).unwrap());
+    assert!(ok("tauri://localhost/"));
+    assert!(ok("tauri://localhost/index.html"));
+    assert!(!ok("https://example.com/"));
+    assert!(!ok("tauri://evil/"));
+    assert!(!ok("file:///etc/passwd"));
+}
+
+#[test]
+fn destination_never_overwrites_and_rejects_bad_names() {
+    let dir = std::env::temp_dir().join(format!("lethe-dest-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = |n: &str| destination(&dir, Path::new(n));
+    assert_eq!(d("a_redacted.pdf"), Some(dir.join("a_redacted.pdf")));
+    std::fs::write(dir.join("a_redacted.pdf"), b"x").unwrap();
+    assert_eq!(d("a_redacted.pdf"), Some(dir.join("a_redacted (1).pdf")));
+    std::fs::write(dir.join("a_redacted (1).pdf"), b"x").unwrap();
+    assert_eq!(d("a_redacted.pdf"), Some(dir.join("a_redacted (2).pdf")));
+    assert_eq!(d("/tmp/sub/b.pdf"), Some(dir.join("b.pdf"))); // only the file name is used
+    assert_eq!(d(".hidden"), None);
+    assert_eq!(d(""), None);
+    assert_eq!(d("a:b.pdf"), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -1,7 +1,7 @@
 {
   "name": "lethe",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,7 +12,10 @@
     "test:unit": "vitest run tests/unit",
     "e2e": "vite build && playwright test",
     "typecheck": "tsc -p .",
-    "publish-local": "bash scripts/publish-local.sh"
+    "publish-local": "bash scripts/publish-local.sh",
+    "build:probe": "tsc -p . && vite build --mode probe",
+    "app:build": "tauri build -- --locked",
+    "app:probe": "bash scripts/probe-app.sh"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.2",

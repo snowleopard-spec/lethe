@@ -1,0 +1,16 @@
+[package]
+name = "lethe"
+version = "0.2.0"
+description = "Local-only PDF redaction with a verification gate"
+edition = "2021"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# No plugins, no devtools feature (SPEC_B B4.1, B4.2).
+tauri = { version = "2", features = [] }
+
+[profile.release]
+strip = true

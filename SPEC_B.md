@@ -262,8 +262,15 @@ crates: run `cargo audit` alongside the monthly `cargo update` (B11).
    is no defence against a malicious build, which would print its own hash. (A SHA-256
    of a `ditto -c -k` archive changes on every run, so it can't be compared.)
 
-Keep the old `dist/` → `/Users/Shared/lethe/` publish **only** until the main account
-has switched over (B8), then remove it.
+The old `dist/` → `/Users/Shared/lethe/` publish was removed: the main account never
+installed the `serve.py` setup, so there is nothing to keep it for (B8).
+
+As built (P3), `publish-local.sh` also: refuses to publish with uncommitted changes
+(so the version's commit is meaningful; `LETHE_ALLOW_DIRTY=1` overrides), runs
+`cargo test` and the B6.3 network probe every time (`LETHE_SKIP_PROBE=1` skips it,
+only when nothing it covers changed), checks for unexpected executables and nested
+code (as B7 does), and copies `SETUP.md` to `/Users/Shared/Lethe-SETUP.md` so the main
+account has the instructions without the repo.
 
 ## B6. Tests
 
@@ -373,8 +380,8 @@ Expected permissions output (the layout may differ slightly; the four keys must 
         [Bool] true
 ```
 
-(Replace this block with the real output from the first build in P1. If B4.5 ends at a
-different write permission, update it and B3.1 together.)
+(This is the real output of the P1 build. If the permissions ever change, update it,
+B3.1, `scripts/check-entitlements.sh` and `tests/unit/csp.test.ts` together.)
 
 Optional: `codesign -dvvv ~/Applications/Lethe.app.new 2>&1 | grep CDHash` should match
 the hash `publish-local.sh` printed. This catches a half-finished copy, nothing more.
@@ -415,13 +422,14 @@ Phases are numbered P0–P4, so they can't be confused with sections B1–B11.
   the in-app blocks in B3); JIT and saving resolved; worker CSP gap found and fixed.
   Still open, done during P1–P4: signing and updates (B3.1), B4.6 under Playwright
   WebKit, and the B7 Gatekeeper check on the main account.
-- **P1:** the real `src-tauri/`, config, permissions and `main.rs` with the in-app
-  blocks (B4.3); the context-menu change and the version stamp.
-- **P2:** the WebKit e2e project and fixes for any WebKit differences.
-- **P3:** the sandbox network test and the new `publish-local.sh`.
-- **P4:** the new `SETUP.md` (B7 + B8), the `SPEC.md` cross-references, and a `NOTES.md`
-  entry with the final permissions, capabilities, CSP, signing identity and tool
-  versions.
+- **P1 (done 2026-12-16):** the real `src-tauri/`, config, permissions and `main.rs`
+  with the in-app blocks (B4.3); the context-menu change and the version stamp.
+- **P2 (done 2026-12-16):** the WebKit e2e project. No WebKit fixes were needed.
+- **P3 (done 2026-12-16):** the network probe (`scripts/probe-app.sh`) and the new
+  `publish-local.sh`.
+- **P4 (done 2026-12-16):** the new `SETUP.md` (B7 + B8), the `SPEC.md`
+  cross-reference, and the `NOTES.md` entry. Left for the owner: the B7 Gatekeeper and
+  update check on the main account, and the B6.4 smoke test.
 
 ## B10. Acceptance
 

@@ -12,37 +12,32 @@ log, record problems and how they were solved, and rewrite **Next steps**.
 
 ## Current state (2026-12-16)
 
-- **Lethe v1 (browser app, `SPEC.md`): complete.** 102/102 unit and integration tests,
-  5/5 Chromium e2e tests. Published to `/Users/Shared/lethe/` with
-  `npm run publish-local`. The main-account `serve.py` setup (`SETUP.md`) was written
-  but has **not** been installed, and Spec B replaces it.
-- **Spec B (standalone Tauri app): P0 spike done, P1 not started.** The P0 decision
-  is to accept network permission (`network.client`) and block the network in the
-  app's own code (SPEC_B B3).
-- **Git:** `main` on `git@github.com:snowleopard-spec/lethe.git` (private). Last pushed
-  commit `20b4df3`. **Not yet committed:** the P0 results (`NOTES.md`), the fourth-pass
-  `SPEC_B.md` edits, `@tauri-apps/cli` in `package.json`, `.gitignore` additions,
-  `spike/tauri/` and this file.
+- **Lethe v1 (browser app, `SPEC.md`): complete.** Its old publish to
+  `/Users/Shared/lethe/` and the `serve.py` launch agent are retired; `serve.py` is now
+  only the e2e test server.
+- **Spec B (standalone `Lethe.app`): P0–P4 built.** `npm run publish-local` runs every
+  test, the network probe and the bundle checks, then publishes
+  `/Users/Shared/Lethe.app` plus `/Users/Shared/Lethe-SETUP.md`. Tested end to end
+  into a scratch folder; **not yet published for real** to `/Users/Shared`.
+- **Tests:** 105 unit/integration (Vitest), 3 Rust, 12 e2e (6 Chromium + 6 WebKit), the
+  network probe (7 checks + control).
+- **Git:** last pushed commit `3119c27` (P0). **Not yet committed:** all of P1–P4.
 
 ## Next steps
 
-1. Commit the uncommitted work above (on request only).
-2. **P1:** create the real `src-tauri/` (SPEC_B B4): `tauri.conf.json`, the four
-   permissions, `main.rs` with the in-app blocks (CSP on every response, navigation
-   allowlist, no new windows, download allowlist), no capabilities, the
-   context-menu change and the version stamp in the help dialog. `spike/tauri/` is
-   the starting point for `main.rs`.
-3. **P2:** the WebKit project in Playwright (WebKit is already installed) and any
-   fixes for WebKit differences (SPEC_B B4.6, B6.2).
-4. **P3:** the B6.3 network probe as a debug-only build, with its control run, and the
-   new `publish-local.sh` (SPEC_B B5).
-5. **P4:** the new `SETUP.md` (SPEC_B B7, B8), `SPEC.md` cross-references, final
-   `NOTES.md` entry.
-6. **Needs the owner:** the B7 Gatekeeper and update check on the main account, and
-   the B6.4 smoke test of the built app.
-7. **Deferred:** a self-signed code-signing certificate, only if ad-hoc updates bring
-   up prompts (SPEC_B B3.1). An optional outbound firewall rule (for example LuLu) on
-   the main account (SPEC_B B3).
+1. Commit and push P1–P4 (on request only). `publish-local.sh` refuses to publish
+   with uncommitted changes.
+2. Run `npm run publish-local` for real (writes `/Users/Shared/Lethe.app`).
+3. **Owner, on the main account:** follow `SETUP.md` (or `/Users/Shared/Lethe-SETUP.md`):
+   install, note any Gatekeeper prompt (B7), and on the next update note any prompt
+   (ad-hoc signing, B3.1).
+4. **Owner, B6.4 smoke test:** in the built app, redact `01-plain.pdf` and
+   `02-embedded-subset.pdf` (in `tests/fixtures/` on `pygolab`) in normal and Maximum
+   mode; check Verified, the saved file in Downloads, and NOT SAVED for one negative
+   fixture (e.g. `24-vector-signature.pdf` with a box over the signature); test ⌘O and
+   drag-and-drop. Record the date and macOS version in `NOTES.md`.
+5. **Deferred:** a self-signed certificate if updates prompt; an optional LuLu rule;
+   delete `spike/` once nobody needs it.
 
 ## Environment on `pygolab`
 
@@ -56,9 +51,18 @@ log, record problems and how they were solved, and rewrite **Next steps**.
 | Xcode command-line tools | installed | |
 | `gh` | not logged in | Git over SSH works as `snowleopard-spec` |
 
-Useful commands: `npm test` (unit + integration), `npm run e2e`, `npm run build`,
-`npm run publish-local`, and in `spike/tauri/`: `./prep.sh <csp|nocsp|control|cspnet>`,
-`npx tauri build`, `./run.sh <name> [seconds]`.
+Useful commands:
+
+| Command | What it does |
+|---|---|
+| `npm test` | Unit and integration tests (Vitest), including the CSP/permissions consistency test |
+| `cd src-tauri && cargo test` | Rust tests for the navigation, download and file-name rules |
+| `npm run e2e` | Build, then Playwright under Chromium and WebKit against `serve.py` |
+| `npm run app:build` | Release `Lethe.app` in `src-tauri/target/release/bundle/macos/` |
+| `npm run app:probe` | Debug app with the network probe; must print "Network probe passed." |
+| `npm run publish-local` | Everything above, then publish to `/Users/Shared/Lethe.app` |
+
+In an already open shell, run `. ~/.cargo/env` first if `cargo` isn't found.
 
 ---
 
@@ -191,3 +195,42 @@ Problems in the tooling, and fixes:
 
 Still open from P0, to be done during P1–P4: signing and update behaviour, B4.6 under
 Playwright WebKit, and the main-account Gatekeeper check.
+
+### 6. Spec B P1–P4 (uncommitted)
+
+Step by step:
+
+1. **Web changes:** version stamp `0.2.0+<commit>` (Vite `define`, shown in the help
+   dialog; `package.json` bumped to 0.2.0); the default context menu is disabled.
+2. **`src-tauri/`:** `Cargo.toml` (tauri 2, no plugins, `strip`), `tauri.conf.json`
+   (`Lethe`, `com.lethe.app`, binary `Lethe`, CSP, `freezePrototype`, no capabilities,
+   ad-hoc signing, hardened runtime, macOS 27), `Entitlements.plist` (four keys), icons
+   from `public/icons/icon.svg`, `main.rs` (79 lines) with the in-app blocks, and Rust
+   unit tests.
+3. **Consistency test** `tests/unit/csp.test.ts`: the CSP in `index.html`, `main.rs`
+   and `tauri.conf.json` and the four permissions can't drift apart.
+4. **P2:** WebKit added to `playwright.config.ts`; one new e2e test (version stamp and
+   no context menu). 12/12 pass with no WebKit fixes.
+5. **P3:** `src/probe/` (probe build mode only), `scripts/probe-app.sh` (debug app with
+   the release permissions, every leak attempt must fail, then a control run must
+   leak), `scripts/check-entitlements.sh`, and the new `scripts/publish-local.sh`.
+6. **P4:** new `SETUP.md` (no repo, Python or npm on the main account), `serve/README.md`
+   (test server only), the launchd plist removed, `SPEC.md` pointer to `SPEC_B.md`,
+   `SPEC_B.md` phase status, `NOTES.md` "Spec B as built".
+
+Problems and how they were solved:
+
+- **Executable named `lethe`,** but B7 expects `Contents/MacOS/Lethe`. Fixed with
+  `mainBinaryName: "Lethe"`.
+- **e2e server never came up** ("Timed out waiting 30000ms from config.webServer").
+  Homebrew updated `python3` to 3.15.1, whose standard HTTP server accepts the socket
+  but never listens (even a stock `ThreadingHTTPServer` hangs). Fixed by running
+  `serve.py` with the Mac's `/usr/bin/python3` (3.9.6) in `playwright.config.ts`.
+- **Checking the probe in the built app:** Tauri compresses the embedded assets, so
+  grepping the binary for the probe marker doesn't work. The checks grep `dist/`
+  instead, which is what gets embedded.
+- **A probe that can't connect looks like a block.** The control run (CSP header off,
+  debug builds only) must show worker fetches getting through, or the publish aborts.
+  It needs internet access on `pygolab`.
+- **Permissions check verified to fail:** a copy re-signed with `network.server` added
+  is rejected by `check-entitlements.sh`.

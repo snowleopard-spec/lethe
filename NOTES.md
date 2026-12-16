@@ -155,3 +155,55 @@ A further run, with `network.client` **and** the real CSP (Tauri config + meta t
   (all four workers and both wasm files load under the policy); blob and `data:`
   downloads still work; `window.open`, `target=_blank` and `location.href` still
   blocked.
+
+## Spec B as built (P1–P4, 2026-12-16)
+
+**Versions:** Tauri 2.13.1, tauri-build 2.8.1, tauri-cli 2.13.1, wry 0.58.2, Rust
+1.100.1 (stable, rustup minimal profile), Playwright 1.66 with WebKit 27.2, macOS
+27.0.1. `src-tauri/Cargo.lock` is committed; builds use `--locked`.
+
+**Permissions** (`src-tauri/Entitlements.plist`, checked by
+`scripts/check-entitlements.sh` on every publish and by `tests/unit/csp.test.ts`):
+`app-sandbox`, `network.client`, `files.user-selected.read-only`,
+`files.downloads.read-write`. Hardened runtime on, no `cs.*` exceptions.
+
+**Capabilities:** none (`app.security.capabilities: []`, no `capabilities/` folder).
+The app has no Tauri commands and no plugins, so the page can't call into Rust at all.
+
+**CSP served on every response** (set by `main.rs`, replacing Tauri's HTML-only header,
+which would also have added Tauri's IPC origin):
+
+```
+default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; img-src 'self' blob: data:; style-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+```
+
+**Signing:** ad-hoc (`signingIdentity: "-"`). The spike ran six differently signed
+builds against one container on `pygolab` with no stall, so no blocking prompt appeared
+there; the main-account update check (SETUP.md) is still open.
+
+**`main.rs`** (79 lines): CSP on every response, navigation only to
+`tauri://localhost`, new windows refused, downloads only from `blob:tauri://localhost/`
+and `data:`, saved to `~/Downloads/<name>` with ` (n)` instead of overwriting.
+`incognito: true`, `disable_drag_drop_handler()`. Debug builds only: the `/__probe`
+report handler and the `LETHE_PROBE_NO_CSP` switch for the control run. Unit tests in
+`src-tauri/src/tests.rs`.
+
+Departures from SPEC_B, and choices it left open:
+
+- **Version stamp:** the commit is shown in the help dialog (`0.2.0+<sha>`, plus
+  `.dirty` for uncommitted builds) through a Vite `define`. The bundle's
+  `CFBundleShortVersionString` / `CFBundleVersion` stay plain `0.2.0` (from
+  `package.json`), because macOS expects numeric versions there.
+- **Executable name:** `mainBinaryName: "Lethe"`, so the bundle's one executable is
+  `Contents/MacOS/Lethe` as B7 expects (Tauri's default would be `lethe`).
+- **The probe is web code built only in Vite's `probe` mode** (`npm run build:probe`);
+  `import.meta.env.MODE` is a build-time constant, so the release build has none of it.
+  `publish-local.sh` greps the release `dist/` for it.
+- **The window is created in `main.rs`,** not in `tauri.conf.json` (`app.windows: []`),
+  because the navigation, new-window, download and response hooks are builder methods.
+- **No WebKit-specific fixes** were needed: all e2e tests passed under WebKit first time.
+- **No document traces on disk:** after the spike's full sessions, its container
+  (`~/Library/Containers/com.lethe.spike`) held no needle, PDF, image or web storage,
+  and there was no *Saved Application State* entry (B10).
+- **Homebrew Python 3.15.1's HTTP server hangs** (the socket stays in CLOSED state,
+  never listening); the e2e server now runs on `/usr/bin/python3` (3.9.6).

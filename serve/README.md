@@ -1,60 +1,25 @@
-# Serving Lethe on the main account
+# serve.py: the e2e test server
 
-Lethe is a static web app. The `pygolab` account builds it and publishes it to
-`/Users/Shared/lethe/` with `scripts/publish-local.sh`. The main account serves that
-folder on `http://127.0.0.1:8765` with `serve.py` (Python standard library only)
-and uses it as an installed app.
+Lethe now ships as a standalone Mac app (`SPEC_B.md`, install steps in `SETUP.md`), so
+nothing serves it on the main account any more. `serve.py` stays in the repo only as
+the test server for the Playwright e2e runs (SPEC_B B6.1), because it sends the real
+CSP and security headers, as the browser build would get them.
 
-The port is fixed at **8765**. The installed app is tied to that exact origin.
-
-## One-time setup (main account)
-
-Follow [`SETUP.md`](../SETUP.md) at the top of the repo: a step-by-step walkthrough
-(review and copy `serve.py`, install the launch agent, install the app, first run).
-
-## Updating
-
-In the `pygolab` account:
+Playwright starts it itself (`playwright.config.ts`):
 
 ```sh
-npm run publish-local
+/usr/bin/python3 serve/serve.py --root dist --port 8766
 ```
 
-This runs the tests and the build, and aborts if either fails or if the built
-`index.html` lacks the CSP meta tag. It then syncs `dist/` into
-`/Users/Shared/lethe/` (directories 755, files 644). Reload the app to pick up
-the new version.
+Use the Mac's built-in `/usr/bin/python3`. Homebrew's Python 3.15.1 has a bug in its
+HTTP server: it accepts the socket but never serves (see `PROGRESS.md`).
 
-## What the server does
+What it does:
 
-- Binds to `127.0.0.1` only, never `0.0.0.0`.
-- Sends the Content-Security-Policy header on every response (no network
-  access outside the server itself, no inline scripts), plus
-  `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and
-  `Referrer-Policy: no-referrer`.
-- Serves `.wasm`, `.mjs`, `.js`, `.webmanifest` and the font files with the
-  correct types.
-- Has no upload endpoint and never sees your PDFs. Everything happens in the
-  browser tab and is discarded when you close the document or the tab.
+- binds to `127.0.0.1` only;
+- serves the given folder with the `SPEC.md` §8 CSP header and `nosniff`,
+  `no-referrer` and `no-store` headers;
+- serves `.wasm` as `application/wasm` and `.mjs` as JavaScript.
 
-## Uninstall
-
-See the end of [`SETUP.md`](../SETUP.md).
-
-## Known limits
-
-These are inherent and are not bugs.
-
-- **Box size and position are visible.** A black box shows roughly how long the
-  removed text was and where it sat. The app cannot hide that.
-- **Only marked content is removed.** Anything visible that you did not mark
-  stays, in both modes.
-- **Simple shapes under a mark stay in the file** in normal mode (straight lines
-  and rectangles, such as table borders). They carry no content. Complex drawings
-  are either removed or block the download.
-- **Leftover font data.** A font shared between redacted and unredacted text stays
-  in the file, and it can still contain letter shapes for characters that now
-  appear nowhere. This reveals at most which letters the document once used, not
-  the words. Maximum mode removes it.
-- **Maximum mode** loses selectable text and accessibility, and produces larger
-  files.
+The launchd agent that used to run it on the main account was removed. `SETUP.md`
+explains how to remove it if it was ever installed.

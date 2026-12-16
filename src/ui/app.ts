@@ -130,6 +130,8 @@ export class App {
     this.wirePointer();
     this.wireDrop();
     window.addEventListener('keydown', (e) => this.onKey(e));
+    // SPEC_B B4.3: no default context menu (WebKit's offers Search with Google, Look Up, Share).
+    window.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('resize', () => { if (this.doc) void this.renderPage(); });
     this.render();
   }
@@ -757,6 +759,7 @@ export class App {
         h('li', {}, 'A font shared between removed and kept text stays in the file and can still contain letter shapes for characters that no longer appear. This reveals at most which letters the document used, not the words. Maximum mode removes it.'),
         h('li', {}, 'Maximum mode loses selectable text and accessibility, and makes larger files.'),
       ),
+      h('p', { class: 'version' }, `Version ${__LETHE_VERSION__}`),
       close,
     ));
     queueMicrotask(() => close.focus());

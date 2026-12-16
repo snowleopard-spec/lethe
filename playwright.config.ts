@@ -9,10 +9,15 @@ export default defineConfig({
   reporter: [['list']],
   use: { baseURL: 'http://127.0.0.1:8766', acceptDownloads: true, viewport: { width: 1440, height: 900 } },
   webServer: {
-    command: 'python3 serve/serve.py --root dist --port 8766',
+    // /usr/bin/python3: Homebrew's Python 3.15.1 HTTP server hangs (PROGRESS.md).
+    command: '/usr/bin/python3 serve/serve.py --root dist --port 8766',
     url: 'http://127.0.0.1:8766/',
     reuseExistingServer: false,
     timeout: 30_000,
   },
-  projects: [{ name: 'chromium', use: { browserName: 'chromium' } }],
+  // SPEC_B B6.2: WebKit stands in for the app's WKWebView (close, not identical; downloads differ).
+  projects: [
+    { name: 'chromium', use: { browserName: 'chromium' } },
+    { name: 'webkit', use: { browserName: 'webkit' } },
+  ],
 });

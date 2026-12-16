@@ -166,3 +166,16 @@ test('the build contains no service worker and the CSP meta tag', async () => {
   }
   expect(walk(dist).some((f) => /(^|\/)(sw|service-worker)\.js$/.test(f))).toBe(false);
 });
+
+test('SPEC_B B4.2/B4.3: help shows the version with its git commit; no default context menu', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Help and known limits' }).click();
+  await expect(page.locator('.help .version')).toHaveText(/^Version \d+\.\d+\.\d+\+[0-9a-f]{7,}(\.dirty)?$/);
+  await page.getByRole('button', { name: 'Close' }).click();
+  const prevented = await page.evaluate(() => {
+    const e = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    document.body.dispatchEvent(e);
+    return e.defaultPrevented;
+  });
+  expect(prevented).toBe(true);
+});

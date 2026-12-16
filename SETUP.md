@@ -1,174 +1,169 @@
-# Setting up Lethe on the main account
+# Lethe — setup on the main account
 
-A one-time walkthrough, about 10 minutes. Do every step **logged in as the main account**,
-in Terminal, unless a step says otherwise.
+Lethe is a single Mac app, `Lethe.app`. There's no server, no port and no background
+process. The `pygolab` account builds it and publishes it to `/Users/Shared/Lethe.app`;
+the main account checks that copy and installs it into its own `~/Applications`.
 
-How the pieces fit:
+You don't need the repo, GitHub access, Python, Node or npm on the main account. Don't
+run `npm install` or any build there.
 
-```
-pygolab account                          main account
-────────────────                         ─────────────────────────────────────────
-code + tests                             ~/Library/Application Support/Lethe/serve.py
-  │  npm run publish-local                 (your own reviewed copy, run by launchd)
-  ▼                                          │ serves, read-only
-/Users/Shared/lethe/  ◀──────────────────────┘
-  (the built app)                        http://127.0.0.1:8765  →  Lethe app in the Dock
-```
-
-The main account never builds anything. It only needs the system Python, which
-`/usr/bin/python3` already provides. It does not need Node, npm or the internet.
+A copy of this file is published next to the app, as `/Users/Shared/Lethe-SETUP.md`.
 
 ---
 
-## 0. Check that a build is published
+## Install or update (the whole procedure)
+
+Quit Lethe first if it's running (⌘Q). Then, in Terminal on the main account, run the
+three steps below. They're the same for the first install and for every update.
+
+### 1. Copy it
 
 ```sh
-ls -l /Users/Shared/lethe/index.html
+mkdir -p ~/Applications
+rm -rf ~/Applications/Lethe.app.new
+ditto /Users/Shared/Lethe.app ~/Applications/Lethe.app.new
 ```
 
-If it says *No such file*, switch to the `pygolab` account, run
-`npm run publish-local` in the lethe repo, and come back.
+You check the copy, not the original, so nothing in `/Users/Shared` can change
+between your check and the app you run.
 
-## 1. Get the repo
-
-First time:
+### 2. Check the copy
 
 ```sh
-mkdir -p ~/Projects && cd ~/Projects
-git clone git@github.com:snowleopard-spec/lethe.git
-cd lethe
+codesign --verify --deep --strict ~/Applications/Lethe.app.new && echo "signature OK"
 ```
 
-Later, to update it:
+Expect: `signature OK`.
 
 ```sh
-cd ~/Projects/lethe && git pull
+find ~/Applications/Lethe.app.new -type f -perm +111
 ```
 
-The repo is private, so the main account needs its own GitHub access, through an SSH
-key added to GitHub or `gh auth login`. If `git clone` says *Permission denied
-(publickey)*, set that up first. From the repo this account only needs
-`serve/serve.py`, `serve/com.lethe.serve.plist` and this file.
-
-## 2. Review `serve.py` and keep your own copy
-
-`serve.py` is about 40 lines, standard library only. Read it before you run it:
+Expect exactly one line, ending in `Contents/MacOS/Lethe`.
 
 ```sh
-less serve/serve.py
+find ~/Applications/Lethe.app.new -mindepth 1 \( -name "*.app" -o -name "*.xpc" -o -name "*.dylib" -o -name "*.framework" \)
 ```
 
-What to check: it binds to `127.0.0.1` (never `0.0.0.0`), it only serves files
-(it has no upload or POST handling), and it sends the Content-Security-Policy header.
-
-Then copy it to a folder this account owns:
+Expect no output.
 
 ```sh
-mkdir -p ~/Library/Application\ Support/Lethe
-cp serve/serve.py ~/Library/Application\ Support/Lethe/serve.py
+codesign -d --entitlements - ~/Applications/Lethe.app.new
 ```
 
-From now on the launch agent runs **this copy**. A later `git pull` or publish never
-changes it. You decide when to update it (see "Updating" below).
+Expect exactly these four permissions (this is the real output of the current build):
 
-## 3. Try it by hand once
+```
+[Dict]
+	[Key] com.apple.security.app-sandbox
+	[Value]
+		[Bool] true
+	[Key] com.apple.security.files.downloads.read-write
+	[Value]
+		[Bool] true
+	[Key] com.apple.security.files.user-selected.read-only
+	[Value]
+		[Bool] true
+	[Key] com.apple.security.network.client
+	[Value]
+		[Bool] true
+```
+
+What they mean:
+
+- **app-sandbox:** the app runs in the macOS App Sandbox.
+- **network.client:** needed by Apple's web view to load anything at all, even the
+  app's own pages. Lethe blocks the network itself (see *How Lethe stays offline*).
+- **files.user-selected.read-only:** it can read only the PDF you open or drop.
+- **files.downloads.read-write:** it can save the redacted copy to Downloads.
+
+If you see any other key, especially `network.server` or anything with
+`temporary-exception`, **stop**: don't install it.
+
+Optional: compare the fingerprint with the one `publish-local.sh` printed on
+`pygolab`. This catches a half-finished copy, nothing more.
 
 ```sh
-/usr/bin/python3 ~/Library/Application\ Support/Lethe/serve.py
+codesign -dvvv ~/Applications/Lethe.app.new 2>&1 | grep CDHash
 ```
 
-It should print `Lethe on http://127.0.0.1:8765`. Open that address in your browser
-and you should see the "Drop a PDF here" screen. Then stop the server with **Ctrl-C**.
-
-If it says *Address already in use*, something is already on port 8765. Find it with
-`lsof -nP -iTCP:8765 -sTCP:LISTEN` and stop it, because the app must use exactly
-this port.
-
-## 4. Install the launch agent
-
-This starts the server at login and restarts it if it ever stops. The app has no
-offline cache, so it needs the server running.
+### 3. Swap it in
 
 ```sh
-mkdir -p ~/Library/LaunchAgents
-sed "s/MAIN_USER/$(whoami)/" serve/com.lethe.serve.plist > ~/Library/LaunchAgents/com.lethe.serve.plist
-plutil -lint ~/Library/LaunchAgents/com.lethe.serve.plist
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.lethe.serve.plist
+rm -rf ~/Applications/Lethe.app && mv ~/Applications/Lethe.app.new ~/Applications/Lethe.app
+open ~/Applications/Lethe.app
 ```
 
-Check that it's running:
-
-```sh
-launchctl print gui/$(id -u)/com.lethe.serve | grep -E "state|pid"
-curl -sI http://127.0.0.1:8765/ | head -1
-```
-
-You should see `state = running` and `HTTP/1.0 200 OK`.
-
-If the state is not `running`, read the log at `/tmp/com.lethe.serve.log`. The usual
-causes are a typo in the path to `serve.py` (check with
-`grep -A1 python3 ~/Library/LaunchAgents/com.lethe.serve.plist`) or a missing
-`/Users/Shared/lethe/index.html` (step 0). The server refuses to start without
-`index.html`, and launchd retries every 10 seconds, so it recovers by itself once
-a build is published.
-
-macOS may show a notification such as *"python3" added a background item*. That's
-expected. You can see it under System Settings → General → Login Items.
-
-## 5. Install it as an app
-
-Open `http://127.0.0.1:8765`, then:
-
-- **Chrome:** ⋮ menu → *Cast, save, and share* → *Install page as app…*
-- **Edge:** ⋯ menu → *Apps* → *Install this site as an app*
-- **Safari:** *File* → *Add to Dock…*
-
-Lethe now opens in its own window from the Dock or Launchpad.
-
-## 6. First run
-
-1. Open a PDF that has nothing sensitive in it. Drop it on the window or press ⌘O.
-2. Type a word in **Find & mark all** and press Enter, or drag across words.
-3. Click **Redact & verify**. After a few seconds you should see **VERIFIED**.
-4. Click **Download**. You get `<name>_redacted.pdf` in Downloads, and your original
-   is untouched.
-5. Open the redacted file once in **Preview** and once in **Adobe Acrobat Reader**,
-   and check that it opens without warnings. This is the last acceptance check in
-   the spec (§13.2), which only you can do.
-
-The **?** button in the top bar explains the checks and the known limits.
+On the first install, keep it in the Dock: right-click its Dock icon → Options → Keep
+in Dock.
 
 ---
 
-## Updating
+## First run
 
-**The app:** in the `pygolab` account, run `npm run publish-local`, then in the main
-account close and reopen Lethe (or press ⌘R). Nothing else is needed.
+1. **If macOS blocks the app** ("cannot be opened" or "unidentified developer"):
+   right-click `~/Applications/Lethe.app` in Finder → Open → Open. This is needed
+   at most once. (A copy made between accounts on the same Mac isn't marked as
+   downloaded, so normally no prompt appears.)
+2. **Check the version:** click the **?** button. The help dialog ends with a line
+   like `Version 0.2.0+3119c27`; the part after `+` is the git commit it was built
+   from.
+3. **One test redaction:** open a PDF you don't mind about (⌘O or drag it onto the
+   window), mark some text, click **Redact & verify**, then **Download**. The copy
+   lands in Downloads as `<name>_redacted.pdf` (or `<name>_redacted (1).pdf` if that
+   name is taken: Lethe never overwrites a file).
+4. **Once:** open that redacted copy in Preview and in Adobe Acrobat Reader and check
+   it looks right in both.
 
-**`serve.py`:** this changes rarely. After a `git pull`, check whether it changed:
+## After an update: note any prompts
+
+The app is signed locally ("ad-hoc"), so macOS may treat each update as a new app.
+After an update, if macOS shows a prompt when Lethe opens (for example about Lethe
+accessing its data, or "differs from the previous version"), allow it and tell the
+`pygolab` side what it said. If prompts appear on every update, a local signing
+certificate fixes it (SPEC_B B3.1).
+
+---
+
+## How Lethe stays offline
+
+Apple's web view won't load anything unless the app has network permission, so the
+sandbox can't be the network block. Lethe blocks the network in its own code:
+
+- one strict Content-Security-Policy on everything it loads, including the background
+  workers that run the PDF engines;
+- it loads nothing but its own pages, opens no windows, and refuses any other
+  navigation, so it can't hand a web address to your browser;
+- it saves only its own redacted files, and only to Downloads;
+- no default right-click menu (which offers *Search with Google* and *Share*).
+
+Every build is tested on `pygolab` by a version of the app that tries to reach the
+internet in every way it can; every attempt must fail before a build is published.
+
+Optional extra layer: an outbound firewall such as LuLu (free, open source) can block
+all of Lethe's connections at OS level. Lethe never needs the internet, so a
+"block all" rule for it is safe. (Not yet tested with Lethe.)
+
+---
+
+## Only if you installed the old browser version
+
+Earlier there was a browser version served by `serve.py`. If you set that up, remove it
+after the new app works:
 
 ```sh
-cd ~/Projects/lethe && git pull
-diff serve/serve.py ~/Library/Application\ Support/Lethe/serve.py && echo "no change"
-```
-
-If it changed, review the difference, copy it over as in step 2, and restart the agent:
-
-```sh
-launchctl kickstart -k gui/$(id -u)/com.lethe.serve
-```
-
-## Stop, start, uninstall
-
-```sh
-launchctl bootout gui/$(id -u)/com.lethe.serve                                             # stop (until next login)
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.lethe.serve.plist  # start again
-
-# remove completely
 launchctl bootout gui/$(id -u)/com.lethe.serve
 rm ~/Library/LaunchAgents/com.lethe.serve.plist
 rm -r ~/Library/Application\ Support/Lethe
 ```
 
-Then remove the app from the browser: open it, use the window's ⋮ menu, and
-choose *Uninstall*.
+and remove the browser-installed Lethe app (Chrome: open it → ⋮ → Uninstall). If you
+never set it up, skip this section.
+
+## Uninstall
+
+```sh
+rm -rf ~/Applications/Lethe.app ~/Library/Containers/com.lethe.app
+```
+
+Then remove it from the Dock.
