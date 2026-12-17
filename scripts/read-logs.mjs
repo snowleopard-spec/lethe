@@ -1,0 +1,73 @@
+// pygolab: summarise Lethe diagnostic logs sent from the main account
+// (/Users/Shared/Lethe-logs, written by scripts/send-logs.sh).
+//
+//   npm run logs                 the newest log file
+//   npm run logs -- <file>       a given file
+//   npm run logs -- --raw        print the newest file's lines as they are
+import fs from 'node:fs';
+import path from 'node:path';
+
+const DIR = process.env.LETHE_LOGS ?? '/Users/Shared/Lethe-logs';
+const args = process.argv.slice(2);
+const raw = args.includes('--raw');
+let file = args.find((a) => !a.startsWith('--'));
+if (!file) {
+  const files = fs.existsSync(DIR) ? fs.readdirSync(DIR).filter((f) => f.endsWith('.log')).sort() : [];
+  if (!files.length) {
+    console.error(`No logs in ${DIR}. On the main account: bash /Users/Shared/Lethe-send-logs.sh`);
+    process.exit(1);
+  }
+  file = path.join(DIR, files[files.length - 1]);
+}
+const text = fs.readFileSync(file, 'utf8');
+if (raw) {
+  process.stdout.write(text);
+  process.exit(0);
+}
+
+const lines = text.split('\n').filter(Boolean).flatMap((l) => {
+  try { return [JSON.parse(l)]; } catch { return []; }
+});
+console.log(`${file}: ${lines.length} lines\n`);
+
+const stats = (xs) => {
+  if (!xs.length) return '-';
+  const s = [...xs].sort((a, b) => a - b);
+  const p = (q) => s[Math.min(s.length - 1, Math.floor(q * s.length))];
+  return `n=${s.length} median=${p(0.5)}ms p90=${p(0.9)}ms max=${s[s.length - 1]}ms`;
+};
+
+const sessions = new Map();
+for (const l of lines) {
+  if (!sessions.has(l.s)) sessions.set(l.s, []);
+  sessions.get(l.s).push(l);
+}
+for (const [id, ev] of sessions) {
+  const start = ev.find((e) => e.ev === 'start');
+  console.log(`== session ${id}  ${ev[0].t}  ${start ? `version ${start.version}` : ''}`);
+  for (const e of ev.filter((x) => x.ev === 'opened')) console.log(`  opened: ${e.pages} pages, ${(e.bytes / 1e6).toFixed(1)} MB, ${e.ms} ms (encrypted=${e.encrypted} signed=${e.signed})`);
+  for (const e of ev.filter((x) => ['workers-start', 'open', 'open-failed', 'apply-error', 'error'].includes(x.ev))) {
+    console.log(`  ${e.ev}: ${e.ms ?? ''}${e.ms !== undefined ? ' ms' : ''} ${e.error ?? e.message ?? ''}`.trimEnd());
+  }
+  console.log(`  render: ${stats(ev.filter((x) => x.ev === 'render').map((x) => x.ms))}`);
+  console.log(`  words:  ${stats(ev.filter((x) => x.ev === 'words').map((x) => x.ms))}`);
+  const late = ev.filter((x) => x.ev === 'words-late');
+  if (late.length) console.log(`  words arrived after a drag started: ${late.length}×`);
+  const finds = ev.filter((x) => x.ev === 'find');
+  if (finds.length) console.log(`  find:   ${stats(finds.map((x) => x.ms))}`);
+  for (const a of ev.filter((x) => x.ev === 'apply')) {
+    const i = ev.indexOf(a);
+    const after = ev.slice(i + 1);
+    const g = after.find((x) => x.ev === 'gate' || x.ev === 'apply-error');
+    const steps = after.slice(0, g ? after.indexOf(g) : undefined).filter((x) => x.ev === 'step');
+    console.log(`  apply (${a.mode}${a.dpi ? ` ${a.dpi} dpi` : ''}, ${a.pages} pages, ${a.text} text + ${a.area} box marks):`);
+    console.log(`    steps: ${steps.map((s) => `${s.step}${s.state === 'failed' ? '✗' : ''} ${s.ms}`).join(' · ')} ms`);
+    if (g?.ev === 'gate') console.log(`    gate: ${g.passed ? 'PASSED' : `FAILED (${g.failed})`} in ${g.ms} ms`);
+    if (g?.ev === 'apply-error') console.log(`    error: ${g.error}`);
+    const details = after.slice(0, after.findIndex((x) => x.ev === 'apply') >>> 0).filter((x) => x.ev === 'gate-detail');
+    for (const d of details.slice(0, 20)) console.log(`    ${d.check} p${(d.page ?? -1) + 1} ${d.engine ?? ''} ${d.region ? `[${d.region.join(', ')}]` : ''} ${d.message ?? `(+${d.more} more)`}`);
+  }
+  const dl = ev.filter((x) => x.ev === 'download');
+  if (dl.length) console.log(`  downloads: ${dl.length}`);
+  console.log();
+}

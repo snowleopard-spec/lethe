@@ -65,6 +65,8 @@ SETUP_COPY="$(dirname "$DEST")/Lethe-SETUP.md"
 cp SETUP.md "$SETUP_COPY" && chmod 644 "$SETUP_COPY"
 INSTALL_COPY="$(dirname "$DEST")/Lethe-install.sh"
 cp scripts/install-lethe.sh "$INSTALL_COPY" && chmod 644 "$INSTALL_COPY"
+LOGS_COPY="$(dirname "$DEST")/Lethe-send-logs.sh"
+cp scripts/send-logs.sh "$LOGS_COPY" && chmod 644 "$LOGS_COPY"
 
 VERSION=$(grep -rhoE '[0-9]+\.[0-9]+\.[0-9]+\+[0-9a-f]{7,}(\.dirty)?' dist/assets | head -1)
 CDHASH=$(codesign -dvvv "$DEST" 2>&1 | sed -n 's/^CDHash=//p')
@@ -74,4 +76,5 @@ echo "  $DEST"
 echo "  CDHash $CDHASH"
 echo "  setup guide: $SETUP_COPY"
 echo "  install script: $INSTALL_COPY"
+echo "  send-logs script: $LOGS_COPY"
 echo "On the main account, install or update with the steps in that guide."

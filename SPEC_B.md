@@ -81,7 +81,7 @@ The protections, from strongest to weakest:
      cover.
    - **Download allowlist:** only `blob:` and `data:` downloads from the page are
      accepted, and they go to `~/Downloads` under a new name.
-   - **No Tauri commands or capabilities** (B4.4), and no IPC origin in the CSP.
+   - **One Tauri command only,** append-to-own-log (B4.4), and no IPC origin in the CSP.
    - **No default context menu** (B4.3), so selected text can't go to *Search with
      Google*, *Look Up* or *Share*.
 2. **WebKit's process sandbox.** Page content runs in WebKit's separate, sandboxed
@@ -202,7 +202,7 @@ is noted in `NOTES.md`.
   Refuse anything else.
 
 Don't add the opener or shell plugins. Keep `main.rs` small enough to review in one
-sitting, under about 80 lines.
+sitting, under about 90 lines.
 
 In the page, disable the default context menu (`contextmenu` → `preventDefault()`).
 WKWebView's own menu offers *Search with Google*, *Look Up* and *Share*, which send the
@@ -211,10 +211,28 @@ small change to the web code and harmless in the browser build.
 
 ### B4.4 Capabilities
 
-The app needs no Tauri commands or plugins. Ship no capability that grants
-`core:*` beyond what the window strictly needs to open. Document the final capability
-set in `NOTES.md`, with a one-line reason per permission. If the build works with
-none, ship none.
+**Amended 2026-12-17 (owner's request: an automatic diagnostic log).** The app has
+exactly one command, `log_append` (`src-tauri/src/log.rs`): it appends lines to the
+app's own log file, `~/Library/Logs/Lethe/lethe.log` inside the sandbox container. No
+reading, no other paths, at most 200 lines of 2,000 characters per call, control
+characters removed, rotated at 5 MB. `build.rs` declares it in the app manifest, so it
+must be granted, and the one capability (`capabilities/main.json`) grants only
+`allow-log-append` to the main window. No plugins, no `core:*` permissions beyond
+Tauri's defaults.
+
+The page decides what is logged (`src/log.ts`): timings, counts, page numbers, box
+geometry and check results, never document text, file names, search terms or pixels;
+free text goes through `scrub`, which replaces anything in quotes with its length. An
+e2e test checks a full session's log for the fixture's text and file names. The
+command works under the strict CSP (Tauri falls back from its `ipc:` fetch to its
+message channel), so the CSP is unchanged.
+
+Risk accepted: a page compromised by a hostile PDF could write document text into
+the log, which stays on this Mac but may be copied to `/Users/Shared` by
+`send-logs.sh`. That's no new way off the machine.
+
+The main account copies the log to `/Users/Shared/Lethe-logs/` with
+`/Users/Shared/Lethe-send-logs.sh`; `pygolab` summarises it with `npm run logs`.
 
 ### B4.5 Opening and saving files (resolved in P0)
 

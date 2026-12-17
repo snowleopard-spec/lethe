@@ -207,3 +207,28 @@ Departures from SPEC_B, and choices it left open:
   and there was no *Saved Application State* entry (B10).
 - **Homebrew Python 3.15.1's HTTP server hangs** (the socket stays in CLOSED state,
   never listening); the e2e server now runs on `/usr/bin/python3` (3.9.6).
+
+## Feedback round 1 (2026-12-17)
+
+From the main account's first use (`/Users/Shared/Lethe-Feedback.md`):
+
+- **Drag highlight and lost selections:** the text tool waited for the page's words
+  from the MuPDF worker (queued behind page rendering) before tracking the drag, so
+  there was no highlight until release, and a quick drag could be lost entirely
+  (reproduced in WebKit). Now the drag is tracked from `pointerdown`; words are
+  prefetched after each page render; late words are resolved against the recorded
+  positions. A new text mark that overlaps existing text marks replaces them (it used
+  to be ignored silently); overlapping a box mark shows a message.
+- **Side panel growing:** a flex item's minimum width followed long unbroken text
+  (quoted text in a failure message). Fixed width 320 px and `overflow-wrap: anywhere`.
+- **Automatic diagnostic log:** `src/log.ts` → the `log_append` command →
+  `~/Library/Containers/com.lethe.app/Data/Library/Logs/Lethe/lethe.log`. Events:
+  start, read-file, workers-start, open/opened, render, words, words-late, find, mark,
+  apply, mark-geometry, step (per gate step, ms), gate, gate-detail (check, page,
+  engine, region, scrubbed message), layout (text-line boxes near failure regions),
+  download, back-to-editing, errors. Transport: `send-logs.sh` (main account) →
+  `/Users/Shared/Lethe-logs/` → `npm run logs` (pygolab).
+- **Not yet addressed, waiting for logs:** slowness (likely suspects: check E renders
+  every page twice at 2×, including pages without marks; the three engines load one
+  after another; workers restart on every open) and over-removal of neighbouring text
+  (the screenshot's check E failure).

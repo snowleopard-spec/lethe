@@ -12,6 +12,8 @@ Published next to the app:
 
 - `/Users/Shared/Lethe-install.sh`: the install script (`scripts/install-lethe.sh` in
   the repo);
+- `/Users/Shared/Lethe-send-logs.sh`: sends Lethe's diagnostic log to `pygolab`
+  (`scripts/send-logs.sh`);
 - `/Users/Shared/Lethe-SETUP.md`: this file.
 
 ---
@@ -70,6 +72,34 @@ check, so a failed update leaves your working Lethe as it was.
 
 Click it in the Dock. Nothing to run. Each session starts fresh: Lethe keeps nothing
 between sessions.
+
+## Sending the log to pygolab
+
+Lethe keeps a diagnostic log automatically: how long each step took (opening,
+rendering, finding, each redaction and check step) and, when a redaction isn't saved,
+which check failed, on which page and where (box positions and sizes). It never records
+document text, file names, search terms or images; any quoted text in a message is
+replaced by its length, like `"<15 chars>"`.
+
+To send it, in Terminal on the main account:
+
+```sh
+bash /Users/Shared/Lethe-send-logs.sh
+```
+
+It copies the log to `/Users/Shared/Lethe-logs/` with the date and time in the name,
+and `pygolab` reads it with `npm run logs`. Add `--clear` to start a fresh log after
+copying (quit Lethe first), so the next report only covers new sessions:
+
+```sh
+bash /Users/Shared/Lethe-send-logs.sh --clear
+```
+
+The first time, macOS may ask whether Terminal may access data from other apps (the log
+is inside Lethe's sandbox folder). Allow it.
+
+The log lives in `~/Library/Containers/com.lethe.app/Data/Library/Logs/Lethe/` and is
+capped at about 10 MB (it rotates to `lethe.1.log` at 5 MB).
 
 ---
 
@@ -142,7 +172,9 @@ sandbox can't be the network block. Lethe blocks the network in its own code:
 - it loads nothing but its own pages, opens no windows, and refuses any other
   navigation, so it can't hand a web address to your browser;
 - it saves only its own redacted files, and only to Downloads;
-- no default right-click menu (which offers *Search with Google* and *Share*).
+- no default right-click menu (which offers *Search with Google* and *Share*);
+- the page can call exactly one piece of native code: appending lines to Lethe's own
+  log file (no reading, no other files, size-limited).
 
 Every build is tested on `pygolab` by a version of the app that tries to reach the
 internet in every way it can; every attempt must fail before a build is published.
@@ -154,7 +186,7 @@ all of Lethe's connections at OS level. Lethe never needs the internet, so a
 ## Uninstall
 
 ```sh
-rm -rf ~/Applications/Lethe.app ~/Library/Containers/com.lethe.app
+rm -rf ~/Applications/Lethe.app ~/Library/Containers/com.lethe.app /Users/Shared/Lethe-logs
 ```
 
 Then remove it from the Dock.

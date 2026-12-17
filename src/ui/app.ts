@@ -1,6 +1,7 @@
 // The Lethe UI (SPEC §4). Plain TypeScript + DOM.
 
 import { h, s, icon, clear, formatBytes } from './dom';
+import { log, timed } from '../log';
 import { connect } from '../workers/rpc';
 import type { Engines } from '../pipeline/engines';
 import type { MupdfEngine } from '../engines/mupdf/engine';
@@ -16,6 +17,9 @@ import { quadBBox, quadsIntersect, rectToQuad, transformQuad, normRect } from '.
 
 type Phase = 'empty' | 'opening' | 'password' | 'editing' | 'applying' | 'passed' | 'failed';
 type StepState = 'pending' | 'active' | 'done' | 'failed';
+type TextDrag = { kind: 'text'; page: number; down: [number, number]; at: [number, number]; words: Word[] | null; anchor: number; current: number; ended: boolean; markId?: string };
+type BoxDrag = { kind: 'box'; page: number; x0: number; y0: number; x1: number; y1: number };
+type Drag = TextDrag | BoxDrag;
 
 const STEP_LABELS: Record<StepId, string> = {
   redact: 'Redacting',
@@ -196,7 +200,7 @@ export class App {
 
   async openFile(file: File): Promise<void> {
     if (this.phase === 'applying') return;
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    const bytes = new Uint8Array(await timed('read-file', { bytes: file.size }, () => file.arrayBuffer()));
     this.closeDocument();
     this.pendingFile = { name: file.name, bytes };
     await this.tryOpen();
@@ -209,9 +213,11 @@ export class App {
     this.openError = '';
     this.render();
     try {
-      this.workers ??= await Workers.start();
-      const r = await openDocument(this.workers.engines, f.bytes, password);
+      const t0 = performance.now();
+      this.workers ??= await timed('workers-start', {}, () => Workers.start());
+      const r = await timed('open', { bytes: f.bytes.length, password: password !== undefined }, () => openDocument(this.workers!.engines, f.bytes, password));
       if (!r.ok) {
+        log('needs-password', { retry: password !== undefined });
         this.passwordError = password !== undefined;
         this.phase = 'password';
         this.render();
@@ -220,6 +226,11 @@ export class App {
       const pages = await this.workers.engines.mupdf.pageInfos('working');
       if (!pages.length) throw new Error('This PDF has no pages.');
       this.doc = { name: f.name, original: f.bytes, pages, info: r.info };
+      log('opened', {
+        ms: Math.round(performance.now() - t0), pages: pages.length, bytes: f.bytes.length, workingBytes: r.working.length,
+        encrypted: r.info.encrypted, signed: r.info.signed, hiddenRemoved: r.info.hiddenContentRemoved,
+        sizes: [...new Set(pages.map((p) => `${Math.round(p.width)}x${Math.round(p.height)}`))].join(' '),
+      });
       this.pendingFile = null;
       this.passwordError = false;
       this.phase = 'editing';
@@ -230,6 +241,7 @@ export class App {
       this.pendingFile = null;
       this.phase = 'empty';
       this.openError = `Could not open this file: ${e instanceof Error ? e.message : String(e)}`;
+      log('open-failed', { error: e instanceof Error ? e.message : String(e) });
       this.render();
     }
   }
@@ -239,7 +251,9 @@ export class App {
   private async pageWords(page: number): Promise<Word[]> {
     let w = this.words.get(page);
     if (!w) {
+      const t0 = performance.now();
       w = await this.workers!.engines.mupdf.words('working', page);
+      log('words', { page, n: w.length, ms: Math.round(performance.now() - t0) });
       this.words.set(page, w);
     }
     return w;
@@ -276,6 +290,7 @@ export class App {
 
   private async findAndMark(term: string): Promise<void> {
     if (!this.editable || !this.workers || !term.trim()) return;
+    const t0 = performance.now();
     const hits = await this.workers.engines.mupdf.findAll('working', term);
     let added = 0;
     for (const hit of hits) {
@@ -284,6 +299,7 @@ export class App {
       added++;
     }
     this.findStatus = hits.length ? `${added} marked` : 'No matches';
+    log('find', { hits: hits.length, added, ms: Math.round(performance.now() - t0) });
     if (added) {
       const first = this.marks[this.marks.length - added];
       this.selected = first.id;
@@ -320,7 +336,10 @@ export class App {
   }
 
   private wirePointer(): void {
-    let drag: { kind: 'text'; anchor: number; current: number; words: Word[] } | { kind: 'box'; x0: number; y0: number; x1: number; y1: number } | null = null;
+    // Tracking starts on pointerdown, synchronously: the page's words are normally already
+    // loaded (renderPage prefetches them); if not, the drag keeps the pointer positions and
+    // resolves them when the words arrive, so no movement and no release is lost.
+    let drag: Drag | null = null;
     const hit = (words: Word[], x: number, y: number): number => {
       let best = -1, bestD = 14 / this.cssScale() + 6;
       words.forEach((w, i) => {
@@ -332,60 +351,94 @@ export class App {
       });
       return best;
     };
-    this.pageEl.addEventListener('pointerdown', async (e) => {
-      if (!this.editable || e.button !== 0) return;
-      const target = e.target as Element;
-      const markId = target.closest?.('[data-mark]')?.getAttribute('data-mark');
-      const [x, y] = this.toPage(e);
-      if (this.tool === 'text') {
-        const words = await this.pageWords(this.page);
-        const i = hit(words, x, y);
-        if (i < 0) {
-          if (markId) this.selectMark(markId);
+    const resolve = (d: TextDrag) => {
+      if (!d.words) return;
+      if (d.anchor < 0) d.anchor = hit(d.words, d.down[0], d.down[1]);
+      const i = hit(d.words, d.at[0], d.at[1]);
+      if (i >= 0) d.current = i;
+      else if (d.current < 0) d.current = d.anchor;
+    };
+    const finish = (d: Drag) => {
+      if (!this.doc || d.page !== this.page) return;
+      if (d.kind === 'text') {
+        resolve(d);
+        if (!d.words || d.anchor < 0) {
+          if (d.markId) this.selectMark(d.markId);
+          this.drawOverlay(null);
           return;
         }
-        drag = { kind: 'text', anchor: i, current: i, words };
-      } else {
-        drag = { kind: 'box', x0: x, y0: y, x1: x, y1: y };
-      }
-      this.pageEl.setPointerCapture(e.pointerId);
-      this.drawOverlay(drag);
-    });
-    this.pageEl.addEventListener('pointermove', (e) => {
-      if (!drag) return;
-      const [x, y] = this.toPage(e);
-      if (drag.kind === 'text') {
-        const i = hit(drag.words, x, y);
-        if (i >= 0) drag.current = i;
-      } else {
-        drag.x1 = x;
-        drag.y1 = y;
-      }
-      this.drawOverlay(drag);
-    });
-    const end = () => {
-      const d = drag;
-      drag = null;
-      if (!d || !this.doc) return;
-      if (d.kind === 'text') {
         const [a, b] = [Math.min(d.anchor, d.current), Math.max(d.anchor, d.current)];
-        const words = d.words.slice(a, b + 1);
-        const m = this.markFromWords(this.page, words);
-        if (m && !this.overlapsExisting(m.page, m.quads)) { this.marks.push(m); this.selected = m.id; }
+        const m = this.markFromWords(d.page, d.words.slice(a, b + 1));
+        if (m) this.addTextMark(m);
       } else {
         const k = this.cssScale();
         const r = normRect({ x0: d.x0, y0: d.y0, x1: d.x1, y1: d.y1 });
         if (r.x1 - r.x0 >= 3 / k && r.y1 - r.y0 >= 3 / k) {
-          const rect = screenRectToUser(this.doc.pages[this.page], 1, r);
-          const m: Mark = { id: newId(), kind: 'area', page: this.page, rect };
+          const rect = screenRectToUser(this.doc.pages[d.page], 1, r);
+          const m: Mark = { id: newId(), kind: 'area', page: d.page, rect };
           this.marks.push(m);
           this.selected = m.id;
+          log('mark', { kind: 'area', page: d.page, w: Math.round(rect.x1 - rect.x0), h: Math.round(rect.y1 - rect.y0) });
         }
       }
       this.marksChanged();
     };
-    this.pageEl.addEventListener('pointerup', end);
+    this.pageEl.addEventListener('pointerdown', (e) => {
+      if (!this.editable || e.button !== 0) return;
+      const markId = (e.target as Element).closest?.('[data-mark]')?.getAttribute('data-mark') ?? undefined;
+      const [x, y] = this.toPage(e);
+      this.pageEl.setPointerCapture(e.pointerId);
+      if (this.tool === 'box') {
+        drag = { kind: 'box', page: this.page, x0: x, y0: y, x1: x, y1: y };
+        this.drawOverlay(drag);
+        return;
+      }
+      const d: TextDrag = { kind: 'text', page: this.page, down: [x, y], at: [x, y], words: this.words.get(this.page) ?? null, anchor: -1, current: -1, ended: false, markId };
+      drag = d;
+      if (!d.words) {
+        const t0 = performance.now();
+        void this.pageWords(d.page).then((w) => {
+          d.words = w;
+          log('words-late', { page: d.page, ms: Math.round(performance.now() - t0) });
+          if (d.ended) finish(d);
+          else if (drag === d) { resolve(d); this.drawOverlay(d); }
+        });
+      }
+      resolve(d);
+      this.drawOverlay(d);
+    });
+    this.pageEl.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const [x, y] = this.toPage(e);
+      if (drag.kind === 'text') { drag.at = [x, y]; resolve(drag); } else { drag.x1 = x; drag.y1 = y; }
+      this.drawOverlay(drag);
+    });
+    this.pageEl.addEventListener('pointerup', () => {
+      const d = drag;
+      drag = null;
+      if (!d) return;
+      if (d.kind === 'text' && !d.words) { d.ended = true; return; } // finished when the words arrive
+      finish(d);
+    });
     this.pageEl.addEventListener('pointercancel', () => { drag = null; this.drawOverlay(null); });
+  }
+
+  /** A new text mark replaces any text marks it overlaps (so re-selecting adjusts a mark). */
+  private addTextMark(m: Extract<Mark, { kind: 'text' }>): void {
+    const t = this.doc!.pages[m.page].transform;
+    const pq = m.quads.map((q) => transformQuad(t, q));
+    const hits = this.marks.filter((x) => x.page === m.page && this.markPageQuads(x).some((a) => pq.some((b) => quadsIntersect(a, b))));
+    if (hits.some((x) => x.kind === 'area')) {
+      this.findStatus = 'That overlaps a box mark: remove the box first';
+      this.renderTop();
+      return;
+    }
+    const gone = new Set(hits.map((x) => x.id));
+    this.marks = this.marks.filter((x) => !gone.has(x.id));
+    this.marks.push(m);
+    this.selected = m.id;
+    this.findStatus = '';
+    log('mark', { kind: 'text', page: m.page, words: m.text.split(/\s+/).filter(Boolean).length, replaced: gone.size });
   }
 
   private wireDrop(): void {
@@ -447,11 +500,30 @@ export class App {
       : ['redact', 'clean', 'text-mupdf', 'text-pdfjs', 'text-pdfium', 'pixels', 'structure', 'unchanged'];
     this.steps = new Map(order.map((sid) => [sid, 'pending' as StepState]));
     this.render();
+    const t0 = performance.now();
+    const stepStart = new Map<string, number>();
+    log('apply', {
+      mode: this.maximum ? 'maximum' : 'normal', dpi: this.maximum ? this.dpi : null, pages: this.doc.pages.length,
+      text: this.marks.filter((m) => m.kind === 'text').length, area: this.marks.filter((m) => m.kind === 'area').length,
+    });
+    for (const m of this.marks) log('mark-geometry', { id: m.id, page: m.page, kind: m.kind, box: this.markPageQuads(m).flatMap((q) => { const b = quadBBox(q); return [b.x0, b.y0, b.x1, b.y1].map((v) => Math.round(v * 10) / 10); }) });
     try {
       const r = await redactAndVerify(this.workers.engines, this.marks.slice(), { mode: this.maximum ? 'maximum' : 'normal', dpi: this.dpi }, (ev) => {
+        if (ev.state === 'active') stepStart.set(ev.step, performance.now());
+        else log('step', { step: ev.step, state: ev.state, ms: Math.round(performance.now() - (stepStart.get(ev.step) ?? t0)) });
         this.steps.set(ev.step, ev.state);
         this.renderPanel();
       });
+      log('gate', { passed: r.gate.passed, ms: Math.round(performance.now() - t0), outBytes: r.output.length, failed: r.gate.checks.filter((c) => !c.passed).map((c) => c.id).join(' ') });
+      for (const c of r.gate.checks) {
+        if (c.passed) continue;
+        for (const d of c.details.slice(0, 40)) {
+          const g = d.region ? [d.region.x0, d.region.y0, d.region.x1, d.region.y1].map((v) => Math.round(v * 10) / 10) : null;
+          log('gate-detail', { check: c.id, page: d.page ?? null, engine: d.engine ?? null, mark: d.markId ?? null, region: g, message: d.message });
+        }
+        if (c.details.length > 40) log('gate-detail', { check: c.id, more: c.details.length - 40 });
+      }
+      if (!r.gate.passed) void this.logLayout(r.gate);
       const base = this.doc.name.replace(/\.pdf$/i, '');
       this.result = { gate: r.gate, output: r.output, name: `${base}_redacted${this.maximum ? '_max' : ''}.pdf` };
       this.phase = r.gate.passed ? 'passed' : 'failed';
@@ -462,13 +534,32 @@ export class App {
         name: '',
       };
       this.phase = 'failed';
+      log('apply-error', { ms: Math.round(performance.now() - t0), error: e instanceof Error ? e.message : String(e) });
     }
     this.render();
+  }
+
+  /** After a failed gate: the text-line boxes near each failure region (geometry only), to diagnose over-removal. */
+  private async logLayout(gate: GateResult): Promise<void> {
+    const regions = gate.checks.flatMap((c) => c.details).filter((d) => d.region && d.page !== undefined).slice(0, 20);
+    for (const page of new Set(regions.map((d) => d.page!))) {
+      const words = await this.pageWords(page);
+      const lines = new Map<number, PdfRect>();
+      for (const w of words) {
+        const b = quadBBox(w.quad), l = lines.get(w.line);
+        lines.set(w.line, l ? { x0: Math.min(l.x0, b.x0), y0: Math.min(l.y0, b.y0), x1: Math.max(l.x1, b.x1), y1: Math.max(l.y1, b.y1) } : b);
+      }
+      const near = (r: PdfRect, l: PdfRect) => l.x0 - 40 < r.x1 && l.x1 + 40 > r.x0 && l.y0 - 30 < r.y1 && l.y1 + 30 > r.y0;
+      const pr = regions.filter((d) => d.page === page).map((d) => d.region!);
+      const nearLines = [...lines.values()].filter((l) => pr.some((r) => near(r, l)));
+      log('layout', { page, lines: nearLines.slice(0, 30).flatMap((l) => [l.x0, l.y0, l.x1, l.y1].map((v) => Math.round(v * 10) / 10)) });
+    }
   }
 
   private download(): void {
     const r = this.result;
     if (!r || !r.gate.passed || this.phase !== 'passed') return; // never without a pass
+    log('download', { bytes: r.output.length, max: this.maximum });
     const url = URL.createObjectURL(new Blob([r.output.slice().buffer], { type: 'application/pdf' }));
     const a = h('a', { href: url, download: r.name });
     document.body.append(a);
@@ -478,6 +569,7 @@ export class App {
   }
 
   private backToEditing(): void {
+    log('back-to-editing', { marks: this.marks.length });
     this.phase = 'editing';
     this.result = null;
     this.highlight = null;
@@ -585,14 +677,17 @@ export class App {
     this.overlay.setAttribute('viewBox', `0 0 ${info.width} ${info.height}`);
     this.drawOverlay(null);
     const token = ++this.renderToken;
+    const t0 = performance.now();
     const r = await this.workers.engines.mupdf.render('working', this.page, k * dpr);
+    log('render', { page: this.page, scale: +(k * dpr).toFixed(2), px: r.width * r.height, ms: Math.round(performance.now() - t0), stale: token !== this.renderToken });
     if (token !== this.renderToken) return;
     this.renderCanvas.width = r.width;
     this.renderCanvas.height = r.height;
     this.renderCanvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(r.rgba), r.width, r.height), 0, 0);
+    void this.pageWords(this.page); // ready before the first drag on this page
   }
 
-  private drawOverlay(drag: { kind: 'text'; anchor: number; current: number; words: Word[] } | { kind: 'box'; x0: number; y0: number; x1: number; y1: number } | null): void {
+  private drawOverlay(drag: Drag | null): void {
     clear(this.overlay);
     if (!this.doc) return;
     this.pageEl.classList.toggle('applying', this.phase === 'applying');
@@ -611,7 +706,7 @@ export class App {
       }
       this.overlay.append(g);
     }
-    if (drag?.kind === 'text') {
+    if (drag?.kind === 'text' && drag.words && drag.anchor >= 0) {
       const [a, b] = [Math.min(drag.anchor, drag.current), Math.max(drag.anchor, drag.current)];
       for (const w of drag.words.slice(a, b + 1)) this.overlay.append(s('polygon', { class: 'sel-preview', points: pts(w.quad) }));
     } else if (drag?.kind === 'box') {

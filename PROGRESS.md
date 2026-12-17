@@ -32,12 +32,15 @@ log, record problems and how they were solved, and rewrite **Next steps**.
    the copy, checks and swap:
    install, note any Gatekeeper prompt (B7), and on the next update note any prompt
    (ad-hoc signing, B3.1).
-2. **Owner, B6.4 smoke test:** in the built app, redact `01-plain.pdf` and
+2. **Owner:** use the new build on real PDFs, then send the log
+   (`bash /Users/Shared/Lethe-send-logs.sh --clear`); on pygolab read it with
+   `npm run logs`. Next fixes: speed and the over-removal failure, from the log.
+3. **Owner, B6.4 smoke test:** in the built app, redact `01-plain.pdf` and
    `02-embedded-subset.pdf` (in `tests/fixtures/` on `pygolab`) in normal and Maximum
    mode; check Verified, the saved file in Downloads, and NOT SAVED for one negative
    fixture (e.g. `24-vector-signature.pdf` with a box over the signature); test ⌘O and
    drag-and-drop. Record the date and macOS version in `NOTES.md`.
-3. **Deferred:** a self-signed certificate if updates prompt; an optional LuLu rule;
+4. **Deferred:** a self-signed certificate if updates prompt; an optional LuLu rule;
    delete `spike/` once nobody needs it.
 
 ## Environment on `pygolab`
@@ -250,3 +253,42 @@ Problems and how they were solved:
 - `SETUP.md`: the owner chose to run the shared copy (`bash /Users/Shared/Lethe-install.sh`)
   rather than keep a reviewed copy in `~/bin`. Trade-off noted in `SETUP.md`: the checks
   are then not independent of `pygolab`.
+
+### 8. Feedback round 1: drag, sidebar, automatic log (2026-12-17)
+
+Feedback from the main account (`/Users/Shared/Lethe-Feedback.md` + screenshot): slow;
+fragile saves; no highlight until release; can't select after "Back to editing";
+sidebar expands; wants a log in the shared folder.
+
+Done:
+
+1. **Drag handling** (`src/ui/app.ts` `wirePointer`): tracking starts on pointerdown;
+   words prefetched after each page render; late words resolved against recorded
+   positions; re-selecting over a text mark replaces it.
+2. **Sidebar:** fixed 320 px, long text wraps.
+3. **Automatic log:** `src/log.ts` (content-free events, `scrub` for messages),
+   `src-tauri/src/log.rs` (`log_append`, the app's only command; capability
+   `capabilities/main.json`), `scripts/send-logs.sh` (main account →
+   `/Users/Shared/Lethe-logs/`), `scripts/read-logs.mjs` (`npm run logs`).
+4. Tests: 4 new e2e tests (live highlight, select after Back to editing + replace,
+   panel width, log has no fixture text or file names), Rust log limits/rotation test,
+   capability test. 106 unit, 4 Rust, 20 e2e.
+
+Problems and how they were solved:
+
+- **Reproducing "can't select":** my first reproduction dragged over empty parts of
+  the page and wrongly looked like a bug; line positions from MuPDF fixed the test. It
+  then showed the real race: the first drag right after opening made no mark in WebKit.
+  The after-"Back to editing" case didn't reproduce; the silent rejection of
+  overlapping selections is the likely cause and is fixed.
+- **Logging to `/Users/Shared`:** the sandbox only allows Downloads, and an absolute-
+  path exception is forbidden by SPEC_B. Solved by writing inside the app's container
+  and a main-account script that copies it to `/Users/Shared/Lethe-logs/`.
+- **IPC under the strict CSP:** Tauri's `ipc:` fetch is blocked by `connect-src
+  'self'`; its message-channel fallback delivers the command, so the CSP stays as is
+  (confirmed in a debug build: the `start` line reached the log file).
+- **Privacy:** the feedback screenshot contained real document text in a shared
+  folder; asked the owner to delete it. Gate messages quote document text, so the log
+  scrubs quoted text to `"<n chars>"`.
+
+Waiting for logs from real use: slowness and the over-removal failure (check E).

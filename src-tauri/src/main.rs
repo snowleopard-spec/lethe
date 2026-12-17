@@ -1,5 +1,7 @@
-// Lethe: one window, no commands, no plugins. This file holds the in-app network
-// blocks (SPEC_B B3 layer 1, B4.3); keep it small enough to review in one sitting.
+// Lethe: one window, no plugins, one command (log_append, in log.rs). This file holds
+// the in-app network blocks (SPEC_B B3 layer 1, B4.3); keep it small enough to review.
+mod log;
+
 use std::path::{Path, PathBuf};
 use tauri::http::HeaderValue;
 use tauri::webview::{DownloadEvent, NewWindowResponse};
@@ -36,6 +38,7 @@ fn destination(dir: &Path, suggested: &Path) -> Option<PathBuf> {
 
 fn main() {
     tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![log::log_append])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Lethe")

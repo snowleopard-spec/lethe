@@ -36,3 +36,20 @@ fn destination_never_overwrites_and_rejects_bad_names() {
     assert_eq!(d("a:b.pdf"), None);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn log_append_limits_and_rotates() {
+    let dir = std::env::temp_dir().join(format!("lethe-log-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let many: Vec<String> = (0..500).map(|i| format!("line {i}\nwith\u{7}control")).collect();
+    log::append(&dir, &many).unwrap();
+    let text = std::fs::read_to_string(dir.join("lethe.log")).unwrap();
+    assert_eq!(text.lines().count(), 200);
+    assert_eq!(text.lines().next().unwrap(), "line 0withcontrol");
+    assert_eq!(log::clean(&"x".repeat(5000)).len(), 2000);
+    std::fs::write(dir.join("lethe.log"), vec![b'a'; 6 * 1024 * 1024]).unwrap();
+    log::append(&dir, &["after".into()]).unwrap();
+    assert!(dir.join("lethe.1.log").exists());
+    assert_eq!(std::fs::read_to_string(dir.join("lethe.log")).unwrap(), "after\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

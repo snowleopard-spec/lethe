@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The one command: append to the app's own diagnostic log.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "allow-log-append"
+  ]
+}

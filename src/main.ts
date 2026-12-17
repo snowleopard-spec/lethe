@@ -1,5 +1,8 @@
 import './ui/styles.css';
 import { App } from './ui/app';
+import { log } from './log';
+
+log('start', { version: __LETHE_VERSION__, width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio });
 
 new App(document.getElementById('app')!).mount();
 

@@ -158,7 +158,9 @@ kbd { font: inherit; padding: 1px 5px; border: 1px solid var(--border); border-r
 
 /* ---------- Side panel ---------- */
 .panel {
-  flex: 0 0 320px; min-height: 0; display: flex; flex-direction: column;
+  /* Fixed width: long unbroken text (a quoted string, a file name) must wrap, not widen it. */
+  flex: 0 0 320px; width: 320px; min-width: 0; max-width: 320px; min-height: 0; display: flex; flex-direction: column;
+  overflow-wrap: anywhere;
   border-left: 1px solid var(--border); background: var(--panel);
 }
 .panel-head { display: flex; align-items: baseline; justify-content: space-between; padding: 22px 22px 12px; }

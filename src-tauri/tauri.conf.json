@@ -14,7 +14,9 @@
     "security": {
       "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; img-src 'self' blob: data:; style-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       "freezePrototype": true,
-      "capabilities": []
+      "capabilities": [
+        "main"
+      ]
     }
   },
   "bundle": {

@@ -15,7 +15,8 @@
     "publish-local": "bash scripts/publish-local.sh",
     "build:probe": "tsc -p . && vite build --mode probe",
     "app:build": "tauri build -- --locked",
-    "app:probe": "bash scripts/probe-app.sh"
+    "app:probe": "bash scripts/probe-app.sh",
+    "logs": "node scripts/read-logs.mjs"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.2",

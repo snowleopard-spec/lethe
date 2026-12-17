@@ -179,3 +179,85 @@ test('SPEC_B B4.2/B4.3: help shows the version with its git commit; no default c
   });
   expect(prevented).toBe(true);
 });
+
+// ---- Feedback fixes (2026-12-17) ----
+
+/** Line centres of 01-plain.pdf as fractions of page height (lines at y≈67, 97, 127, 157 pt of 792). */
+const LINE = { title: 67 / 792, ordinary: 97 / 792, secret: 127 / 792, after: 157 / 792 };
+
+async function dragText(page: Page, fy: number, fx0 = 0.13, fx1 = 0.42) {
+  const b = (await page.locator('.page').boundingBox())!;
+  await page.mouse.move(b.x + b.width * fx0, b.y + b.height * fy);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width * fx1, b.y + b.height * fy, { steps: 6 });
+  return async () => page.mouse.up();
+}
+
+test('a text drag right after opening shows a live highlight and makes a mark', async ({ page }) => {
+  await open(page, '01-plain.pdf');
+  await page.waitForSelector('.page canvas.render');
+  const up = await dragText(page, LINE.ordinary);
+  await expect(page.locator('.sel-preview').first()).toBeVisible(); // feedback before release
+  await up();
+  await expect(page.locator('.mark-row')).toHaveCount(1);
+});
+
+test('after Back to editing, new text can be marked and re-selecting replaces a mark', async ({ page }) => {
+  await open(page, '01-plain.pdf');
+  await page.waitForSelector('.page canvas.render');
+  await (await dragText(page, LINE.ordinary))();
+  await expect(page.locator('.mark-row')).toHaveCount(1);
+  await redact(page);
+  await page.getByRole('button', { name: 'Back to editing' }).click();
+  await (await dragText(page, LINE.after))();
+  await expect(page.locator('.mark-row')).toHaveCount(2);
+  // Re-select part of the first line: replaces that mark instead of being ignored.
+  await (await dragText(page, LINE.ordinary, 0.13, 0.25))();
+  await expect(page.locator('.mark-row')).toHaveCount(2);
+});
+
+test('the side panel keeps its width with long unbroken text', async ({ page }) => {
+  await open(page, '01-plain.pdf');
+  await page.waitForSelector('.page canvas.render');
+  await page.evaluate(() => {
+    const p = document.createElement('p');
+    p.textContent = 'X'.repeat(400);
+    document.querySelector('.panel-scroll')!.append(p);
+  });
+  const w = (await page.locator('.panel').boundingBox())!.width;
+  expect(w).toBeLessThanOrEqual(321);
+});
+
+test('the diagnostic log has timings and gate details but no document text or file name', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __lines: string[] }).__lines = [];
+    (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args: { lines: string[] }) => { if (cmd === 'log_append') (window as unknown as { __lines: string[] }).__lines.push(...args.lines); },
+    };
+  });
+  // A failing session (text under a box over the signature) and a passing one.
+  await open(page, '24-vector-signature.pdf');
+  await page.waitForSelector('.page canvas.render');
+  await page.getByRole('button', { name: 'Box' }).click();
+  const b = (await page.locator('.page').boundingBox())!;
+  const k = b.width / 612;
+  await page.mouse.move(b.x + 80 * k, b.y + (792 - 505) * k);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 140 * k, b.y + (792 - 475) * k, { steps: 4 });
+  await page.mouse.up();
+  await redact(page);
+  await page.setInputFiles('input[type=file]', path.join(FIX, '01-plain.pdf'));
+  await findAndMark(page, SECRET);
+  await redact(page);
+  await page.getByRole('button', { name: 'Download' }).click();
+  await page.waitForTimeout(1200); // log batches flush after 500 ms
+  const lines: string[] = await page.evaluate(() => (window as unknown as { __lines: string[] }).__lines);
+  const all = lines.join('\n');
+  const events = new Set(lines.map((l) => JSON.parse(l).ev));
+  for (const ev of ['start', 'workers-start', 'open', 'opened', 'render', 'words', 'find', 'apply', 'mark-geometry', 'step', 'gate', 'gate-detail', 'download']) expect(events, ev).toContain(ev);
+  expect(all).not.toContain(SECRET);
+  expect(all).not.toContain('SECRET');
+  expect(all).not.toMatch(/01-plain|24-vector|\.pdf/);
+  for (const l of lines) expect(() => JSON.parse(l)).not.toThrow();
+  if (process.env.LETHE_LOG_OUT) fs.appendFileSync(process.env.LETHE_LOG_OUT, lines.join('\n') + '\n');
+});

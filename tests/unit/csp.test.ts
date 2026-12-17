@@ -15,7 +15,15 @@ test('tauri.conf.json CSP matches', () => {
   const conf = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8'));
   expect(conf.app.security.csp).toBe(expected);
   expect(conf.app.withGlobalTauri).toBe(false);
-  expect(conf.app.security.capabilities).toEqual([]);
+  expect(conf.app.security.capabilities).toEqual(['main']);
+});
+
+test('the only capability grants only the log command', () => {
+  const files = fs.readdirSync('src-tauri/capabilities');
+  expect(files).toEqual(['main.json']);
+  const cap = JSON.parse(fs.readFileSync('src-tauri/capabilities/main.json', 'utf8'));
+  expect(cap.windows).toEqual(['main']);
+  expect(cap.permissions).toEqual(['allow-log-append']);
 });
 
 test('entitlements are exactly the four in SPEC_B B3.1', () => {
