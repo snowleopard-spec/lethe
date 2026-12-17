@@ -81,22 +81,38 @@ which check failed, on which page and where (box positions and sizes). It never 
 document text, file names, search terms or images; any quoted text in a message is
 replaced by its length, like `"<15 chars>"`.
 
-To send it, in Terminal on the main account:
+### How to send it
 
-```sh
-bash /Users/Shared/Lethe-send-logs.sh
-```
+After using Lethe on the PDFs you want to report on:
 
-It copies the log to `/Users/Shared/Lethe-logs/` with the date and time in the name,
-and `pygolab` reads it with `npm run logs`. Add `--clear` to start a fresh log after
-copying (quit Lethe first), so the next report only covers new sessions:
+1. **Quit Lethe** (⌘Q), so the log can be cleared after it's copied.
+2. **In Terminal**, run:
 
-```sh
-bash /Users/Shared/Lethe-send-logs.sh --clear
-```
+   ```sh
+   bash /Users/Shared/Lethe-send-logs.sh --clear
+   ```
 
-The first time, macOS may ask whether Terminal may access data from other apps (the log
-is inside Lethe's sandbox folder). Allow it.
+3. **Check the output.** It should say something like:
+
+   ```
+   copied 312 lines → /Users/Shared/Lethe-logs/20261217-221500-lethe.log
+   cleared the log
+   ```
+
+   The first time, macOS may ask whether Terminal may access data from other apps (the
+   log is inside Lethe's sandbox folder). Click **Allow**, and run the command again if
+   nothing was copied.
+4. **Tell `pygolab`** (Claude Code) that the log was sent, with a sentence on which
+   session was the problem, for example "the second PDF, about 20 pages, took ages to
+   verify". The log has no file names, so this helps match it up. On `pygolab` it's
+   read with `npm run logs`.
+
+What `--clear` does: it copies the log first, then empties Lethe's own log, so each log
+you send covers only the sessions since the last one. Nothing is lost: what's cleared
+was just copied to `/Users/Shared/Lethe-logs/`. If Lethe is still running, it copies but
+doesn't clear, and tells you to quit and run it again. Without `--clear`
+(`bash /Users/Shared/Lethe-send-logs.sh`) it only copies, and the next copy includes
+everything again.
 
 The log lives in `~/Library/Containers/com.lethe.app/Data/Library/Logs/Lethe/` and is
 capped at about 10 MB (it rotates to `lethe.1.log` at 5 MB).
