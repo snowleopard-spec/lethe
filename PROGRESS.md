@@ -10,15 +10,16 @@ log, record problems and how they were solved, and rewrite **Next steps**.
 
 ---
 
-## Current state (2026-12-17, late evening)
+## Current state (2026-12-18)
 
 - **Lethe v1 (browser app, `SPEC.md`): complete.** `serve.py` is now only the e2e test
   server.
 - **Spec B (standalone `Lethe.app`): built, installed on the main account, in feedback
   rounds.** Published to `/Users/Shared/Lethe.app` with `Lethe-SETUP.md`,
   `Lethe-install.sh` and `Lethe-send-logs.sh` beside it.
-- **Latest published build:** `0.2.0+6182c8d` (2026-12-17), CDHash
-  `d5528736439f7f114886d973944bfa9dcca43508`. Check E2 tolerates glyph moves under 1.5 pt, and **Save anyway** when only E2
+- **Latest published build:** `0.2.0+16af901` (2026-12-18), CDHash
+  `7641bfc09bd317de4328a92441f62d49a9419b55`. Save confirmation: "Saved to Downloads as <name>" after the size on
+  disk is checked (log §15). Before that (`6182c8d`): Check E2 tolerates glyph moves under 1.5 pt, and **Save anyway** when only E2
   fails (log §14, SPEC §7.8). Early size warning (log §13: notice above
   200 MB, "likely too large" above 250 MB). Out-of-memory fix for very large PDFs
   (log §12: the owner's 184 MB file; 193 MB verified twice in a row; ~386 MB still too big,
@@ -37,13 +38,15 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
 - **Tests:** 121 unit/integration (Vitest, 34 fixtures), 4 Rust, 26 e2e (13 Chromium +
   13 WebKit), the network probe (7 checks + control).
-- **Git:** `main` pushed to `snowleopard-spec/lethe`, last commit: this progress update after `6182c8d`.
+- **Git:** `main` pushed to `snowleopard-spec/lethe`, last commit: this progress update after `16af901`.
 
 ## Next steps
 
 1. **Owner, on the main account:** update with `bash /Users/Shared/Lethe-install.sh`;
    redo the 35-page PDF that failed check E on page 6 (expect a pass; if not, the report
-   offers Save anyway), check that Save anyway works if it appears (not covered by e2e:
+   offers Save anyway); click Download and check the panel says "Saved to Downloads as …"
+   (the real handler is untested: e2e fakes it; if the page can't be reached, it shows
+   "could not confirm" after 20 s); check that Save anyway works if it appears (not covered by e2e:
    no fixture makes E2-only failures through the UI), retry the PDF that failed (round 3 build), check the coral highlight follows the
    pointer and that marking after a result just continues; use it on larger real PDFs; then send the log (`bash /Users/Shared/Lethe-send-logs.sh --clear`, see
    SETUP.md) and say which session was slow or failed.
@@ -494,7 +497,7 @@ Owner's log `20261217-234559` (build `df09590`):
 12. Published `0.2.0+6182c8d`, CDHash `d5528736439f7f114886d973944bfa9dcca43508`. Not yet proven on the owner's
     page-6 file (no copy here); the Save anyway button is not exercised by e2e.
 
-### 15. Download confirmation (2026-12-18, in progress)
+### 15. Download confirmation (2026-12-18), commit `16af901`
 
 1. Request (pygolab): acknowledge that the file was saved, so the owner doesn't have to
    check Downloads. Today the UI logs the click only; `on_download` in `main.rs` ignores
@@ -518,3 +521,6 @@ Owner's log `20261217-234559` (build `df09590`):
 5. e2e: "Lethe.app confirms the save" (fake handler + Playwright clock): saved, wrong
    size, timeout, and the log lines; passes in Chromium and WebKit.
 6. Full suites: `npm test` 128/128, `npm run e2e` 28/28, `cargo test` 5/5. SPEC_B §B4 'Save confirmation'. Committed with this entry; published next.
+7. Published `0.2.0+16af901`, CDHash `7641bfc09bd317de4328a92441f62d49a9419b55`. Not yet tried in the real app:
+   `webview.eval` under the page's CSP is expected to work (native evaluation is not
+   subject to CSP); if not, the 20 s timeout shows "could not confirm".
