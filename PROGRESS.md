@@ -17,8 +17,9 @@ log, record problems and how they were solved, and rewrite **Next steps**.
 - **Spec B (standalone `Lethe.app`): built, installed on the main account, in feedback
   rounds.** Published to `/Users/Shared/Lethe.app` with `Lethe-SETUP.md`,
   `Lethe-install.sh` and `Lethe-send-logs.sh` beside it.
-- **Latest published build:** `0.2.0+df09590` (2026-12-17), CDHash
-  `90e7ec6c300a1153722931c3392867f2c776031c`. Early size warning (log §13: notice above
+- **Latest published build:** `0.2.0+6182c8d` (2026-12-17), CDHash
+  `d5528736439f7f114886d973944bfa9dcca43508`. Check E2 tolerates glyph moves under 1.5 pt, and **Save anyway** when only E2
+  fails (log §14, SPEC §7.8). Early size warning (log §13: notice above
   200 MB, "likely too large" above 250 MB). Out-of-memory fix for very large PDFs
   (log §12: the owner's 184 MB file; 193 MB verified twice in a row; ~386 MB still too big,
   now with a clear "split the file" message). Also contains feedback rounds 1–4 (round 4:
@@ -36,13 +37,14 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
 - **Tests:** 121 unit/integration (Vitest, 34 fixtures), 4 Rust, 26 e2e (13 Chromium +
   13 WebKit), the network probe (7 checks + control).
-- **Git:** `main` pushed to `snowleopard-spec/lethe`, last commit: this progress update after `df09590`.
+- **Git:** `main` pushed to `snowleopard-spec/lethe`, last commit: this progress update after `6182c8d`.
 
 ## Next steps
 
 1. **Owner, on the main account:** update with `bash /Users/Shared/Lethe-install.sh`;
-   retry the 184 MB PDF that ran out of memory (redact it twice in a row), retry the PDF
-   that failed (round 3 build), check the coral highlight follows the
+   redo the 35-page PDF that failed check E on page 6 (expect a pass; if not, the report
+   offers Save anyway), check that Save anyway works if it appears (not covered by e2e:
+   no fixture makes E2-only failures through the UI), retry the PDF that failed (round 3 build), check the coral highlight follows the
    pointer and that marking after a result just continues; use it on larger real PDFs; then send the log (`bash /Users/Shared/Lethe-send-logs.sh --clear`, see
    SETUP.md) and say which session was slow or failed.
 2. **pygolab, from that log:** confirm the TJ fix on the real document; find where time
@@ -447,7 +449,7 @@ Step by step:
 8. Open question from the owner: can the file avoid being loaded into memory at all?
    Options and findings are in §14 once decided.
 
-### 14. Check E failure on a small 35-page PDF (2026-12-17, in progress)
+### 14. Check E failure on a small 35-page PDF; Save anyway (2026-12-17), commit `6182c8d`
 
 Owner's log `20261217-234559` (build `df09590`):
 
@@ -489,3 +491,5 @@ Owner's log `20261217-234559` (build `df09590`):
 10. SPEC.md: principle 2, §3 report, §4.3 failed state, §7 intro, §7.5 E2 tolerance, §7.7
     `part`/`overridable`, new §7.8 Save anyway.
 11. `npm run e2e` 26/26. Committed with this entry; published next.
+12. Published `0.2.0+6182c8d`, CDHash `d5528736439f7f114886d973944bfa9dcca43508`. Not yet proven on the owner's
+    page-6 file (no copy here); the Save anyway button is not exercised by e2e.
