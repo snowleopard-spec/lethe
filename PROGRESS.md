@@ -10,38 +10,44 @@ log, record problems and how they were solved, and rewrite **Next steps**.
 
 ---
 
-## Current state (2026-12-17)
+## Current state (2026-12-17, evening)
 
-- **Lethe v1 (browser app, `SPEC.md`): complete.** Its old publish to
-  `/Users/Shared/lethe/` and the `serve.py` launch agent are retired; `serve.py` is now
-  only the e2e test server.
-- **Spec B (standalone `Lethe.app`): P0–P4 built.** `npm run publish-local` runs every
-  test, the network probe and the bundle checks, then publishes
-  `/Users/Shared/Lethe.app` plus `/Users/Shared/Lethe-SETUP.md`. **Published
-  2026-12-17:** version `0.2.0+f1f58ec`, CDHash
-  `69115db069a3d098a0e6003dfaad609898e097b6`. The old web files in
-  `/Users/Shared/lethe/` were deleted.
-- **Tests:** 105 unit/integration (Vitest), 3 Rust, 12 e2e (6 Chromium + 6 WebKit), the
-  network probe (7 checks + control).
-- **Git:** P1–P4 pushed as `f1f58ec`.
+- **Lethe v1 (browser app, `SPEC.md`): complete.** `serve.py` is now only the e2e test
+  server.
+- **Spec B (standalone `Lethe.app`): built, installed on the main account, in feedback
+  rounds.** Published to `/Users/Shared/Lethe.app` with `Lethe-SETUP.md`,
+  `Lethe-install.sh` and `Lethe-send-logs.sh` beside it.
+- **Latest published build:** `0.2.0+6503482` (2026-12-17), CDHash
+  `1b374de323ada5449647aa9a49395e9cc13c23af`. Contains feedback rounds 1 and 2: live
+  character-level highlight, fixed sidebar, automatic diagnostic log, the MuPDF TJ-shift
+  workaround (the cause of the owner's NOT SAVED failures), warmed verifier engines.
+- **Owner's feedback** (`/Users/Shared/Lethe-Feedback.md`): sidebar ✔ fixed; drag
+  highlight ✔ fixed twice (round 2 = character-level, follows the pointer); "can't
+  select after Back to editing" ✔ likely fixed (overlapping selections now replace);
+  NOT SAVED failures ✔ cause found and fixed (TJ shift); logging ✔ built; slowness:
+  first-run delay fixed, the rest waiting for logs from larger documents.
+- **Logs received:** 1 (`/Users/Shared/Lethe-logs/20261217-212242-lethe.log`, read with
+  `npm run logs`).
+- **Tests:** 119 unit/integration (Vitest, 33 fixtures), 4 Rust, 22 e2e (11 Chromium +
+  11 WebKit), the network probe (7 checks + control).
+- **Git:** `main` pushed to `snowleopard-spec/lethe`, last commit `6503482` plus this
+  progress update.
 
 ## Next steps
 
-1. **Owner, on the main account:** follow `SETUP.md` (or `/Users/Shared/Lethe-SETUP.md`);
-   the install script `/Users/Shared/Lethe-install.sh` (`scripts/install-lethe.sh`) does
-   the copy, checks and swap:
-   install, note any Gatekeeper prompt (B7), and on the next update note any prompt
-   (ad-hoc signing, B3.1).
-2. **Owner:** update, retry the PDF that failed and check the highlight; use it on
-   other real PDFs, then send the log
-   (`bash /Users/Shared/Lethe-send-logs.sh --clear`); on pygolab read it with
-   `npm run logs`. Next fixes: speed and the over-removal failure, from the log.
-3. **Owner, B6.4 smoke test:** in the built app, redact `01-plain.pdf` and
-   `02-embedded-subset.pdf` (in `tests/fixtures/` on `pygolab`) in normal and Maximum
-   mode; check Verified, the saved file in Downloads, and NOT SAVED for one negative
-   fixture (e.g. `24-vector-signature.pdf` with a box over the signature); test ⌘O and
-   drag-and-drop. Record the date and macOS version in `NOTES.md`.
-4. **Deferred:** a self-signed certificate if updates prompt; an optional LuLu rule;
+1. **Owner, on the main account:** update with `bash /Users/Shared/Lethe-install.sh`;
+   retry the PDF that failed, check the highlight follows the pointer, use it on larger
+   real PDFs; then send the log (`bash /Users/Shared/Lethe-send-logs.sh --clear`, see
+   SETUP.md) and say which session was slow or failed.
+2. **pygolab, from that log:** confirm the TJ fix on the real document; find where time
+   goes on multi-page documents. Suspects, in order: check E renders every page twice at
+   2× including pages without marks; workers restart on every open; the pixel checks.
+3. **Owner, still open from Spec B:** any prompt after an update (ad-hoc signing, B3.1),
+   and the B6.4 smoke test (normal and Maximum mode, a NOT SAVED case, ⌘O and
+   drag-and-drop). Record the date and macOS version in `NOTES.md`.
+4. **Privacy:** delete the feedback screenshot `/Users/Shared/B4F42027-….png` (contains
+   real document text; owned by the main account).
+5. **Deferred:** a self-signed certificate if updates prompt; an optional LuLu rule;
    delete `spike/` once nobody needs it.
 
 ## Environment on `pygolab`
