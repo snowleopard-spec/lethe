@@ -94,6 +94,7 @@ export function checkB2(doc: mupdf.PDFDocument, regions: MarkRegion[]): GateDeta
     });
     p.runPageContents(dev, mupdf.Matrix.identity);
     dev.close();
+    p.destroy?.();
   }
   return out;
 }
@@ -163,6 +164,7 @@ export function checkB3(doc: mupdf.PDFDocument, regions: MarkRegion[]): GateDeta
     });
     p.runPageContents(dev, mupdf.Matrix.identity);
     dev.close();
+    p.destroy?.();
   }
   return out;
 }

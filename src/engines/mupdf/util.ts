@@ -39,10 +39,22 @@ export function save(doc: mupdf.PDFDocument, opts: string): Uint8Array {
   return out;
 }
 
+/**
+ * A page's dictionary. The page itself is released at once: a loaded page keeps its whole
+ * document (and the file's bytes) alive until garbage collection.
+ */
+export function pageObject(doc: mupdf.PDFDocument, i: number): mupdf.PDFObject {
+  const page = doc.loadPage(i);
+  const o = page.getObject();
+  page.destroy?.();
+  return o;
+}
+
 export function pageInfo(doc: mupdf.PDFDocument, i: number): PageInfo {
   const page = doc.loadPage(i);
   const b = page.getBounds();
   const t = page.getTransform() as Matrix;
+  page.destroy?.();
   return { width: b[2] - b[0], height: b[3] - b[1], transform: t };
 }
 
@@ -59,6 +71,7 @@ export function pageChars(doc: mupdf.PDFDocument, i: number): Char[] {
     },
   });
   st.destroy?.();
+  page.destroy?.();
   return chars;
 }
 
@@ -115,6 +128,7 @@ export function renderPage(doc: mupdf.PDFDocument, i: number, scale: number): Ra
   const pm = page.toPixmap([scale, 0, 0, scale, 0, 0], mupdf.ColorSpace.DeviceRGB, false, false);
   const r: Raster = { width: pm.getWidth(), height: pm.getHeight(), n: pm.getNumberOfComponents() + pm.getAlpha(), data: pm.getPixels().slice(), scale };
   pm.destroy?.();
+  page.destroy?.();
   return r;
 }
 

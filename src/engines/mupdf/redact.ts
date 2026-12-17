@@ -1,6 +1,6 @@
 // §6.3–6.6: apply redactions, strip, prune, save; rasterise for Maximum mode.
 
-import { mupdf, openPdf, save, allObjects, nameOf, pageInfo, randomId } from './util';
+import { mupdf, openPdf, save, allObjects, nameOf, pageInfo, pageObject, randomId } from './util';
 import { readPageContents, writePageContents, contentStreamObjects } from './flatten';
 import { parseContent, serialize, resourceUse, emptyUse, type ResourceUse } from '../../pdf/content';
 import { splitTJ } from '../../pdf/tj';
@@ -88,6 +88,7 @@ export function applyRegions(doc: mupdf.PDFDocument, regions: MarkRegion[], faul
     for (const r of list) addRedact(page, r.box);
     page.applyRedactions(true, faults.skipImageBlanking ? mupdf.PDFPage.REDACT_IMAGE_NONE : mupdf.PDFPage.REDACT_IMAGE_PIXELS,
       mupdf.PDFPage.REDACT_LINE_ART_REMOVE_IF_COVERED, mupdf.PDFPage.REDACT_TEXT_NONE);
+    page.destroy?.();
   }
 }
 
@@ -139,7 +140,7 @@ type Owner = { content: Uint8Array; resources: mupdf.PDFObject };
 function owners(doc: mupdf.PDFDocument): Owner[] {
   const out: Owner[] = [];
   for (let i = 0; i < doc.countPages(); i++) {
-    const p = doc.loadPage(i).getObject();
+    const p = pageObject(doc, i);
     out.push({ content: readPageContents(p), resources: p.getInheritable('Resources') });
   }
   for (const o of contentStreamObjects(doc)) out.push({ content: o.readStream().asUint8Array().slice(), resources: o.get('Resources') });
@@ -263,6 +264,7 @@ export function rasterise(redacted: Uint8Array, dpi: number, faults: RasterFault
     img.destroy?.();
     if (use !== pm) use.destroy?.();
     pm.destroy?.();
+    page.destroy?.();
     const resources: Record<string, unknown> = { XObject: { Im0: ref } };
     let content = faults.rotatePage === i ? `q ${-w} 0 0 ${-h} ${w} ${h} cm /Im0 Do Q` : `q ${w} 0 0 ${h} 0 0 cm /Im0 Do Q`;
     if (faults.keepText) {

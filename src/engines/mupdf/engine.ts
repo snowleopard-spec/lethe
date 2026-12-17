@@ -18,18 +18,41 @@ export type RedactOptions = { maximum: boolean; dpi: 200 | 300; faults?: RedactF
 export class MupdfEngine {
   private docs = new Map<string, Uint8Array>();
   private charCache = new Map<string, Char[]>();
+  /**
+   * One parsed document per key, opened on first use and kept until the key changes.
+   * Re-opening per call copied the whole file into MuPDF's 2 GB heap each time, and loaded
+   * pages kept those copies alive until garbage collection: a 184 MB, 17-page PDF ran out
+   * of memory (owner's log, 2026-12-17). Read-only use only: never modify these.
+   */
+  private parsed = new Map<string, mupdf.PDFDocument>();
+
+  private drop(key: string): void {
+    this.parsed.get(key)?.destroy?.();
+    this.parsed.delete(key);
+    for (const k of [...this.charCache.keys()]) if (k.startsWith(key + ':')) this.charCache.delete(k);
+  }
+
+  /**
+   * Close every parsed document (cached text stays): the redaction and save steps open
+   * and write whole-file copies of their own, so they get the heap to themselves.
+   */
+  private releaseParsed(): void {
+    for (const d of this.parsed.values()) d.destroy?.();
+    this.parsed.clear();
+  }
 
   load(key: string, bytes: Uint8Array): void {
+    this.drop(key);
     this.docs.set(key, bytes);
-    for (const k of [...this.charCache.keys()]) if (k.startsWith(key + ':')) this.charCache.delete(k);
   }
 
   unload(key: string): void {
+    this.drop(key);
     this.docs.delete(key);
-    for (const k of [...this.charCache.keys()]) if (k.startsWith(key + ':')) this.charCache.delete(k);
   }
 
   clear(): void {
+    for (const k of [...this.parsed.keys()]) this.drop(k);
     this.docs.clear();
     this.charCache.clear();
   }
@@ -41,7 +64,12 @@ export class MupdfEngine {
   }
 
   private open(key: string): mupdf.PDFDocument {
-    return new mupdf.PDFDocument(this.get(key).slice());
+    let d = this.parsed.get(key);
+    if (!d) {
+      d = new mupdf.PDFDocument(this.get(key));
+      this.parsed.set(key, d);
+    }
+    return d;
   }
 
   private chars(key: string, page: number): Char[] {
@@ -50,7 +78,6 @@ export class MupdfEngine {
     if (!c) {
       const d = this.open(key);
       c = pageChars(d, page);
-      d.destroy?.();
       this.charCache.set(ck, c);
     }
     return c;
@@ -80,14 +107,12 @@ export class MupdfEngine {
     const d = this.open(key);
     const out: PageInfo[] = [];
     for (let i = 0; i < d.countPages(); i++) out.push(pageInfo(d, i));
-    d.destroy?.();
     return out;
   }
 
   render(key: string, page: number, scale: number): { width: number; height: number; rgba: Uint8ClampedArray } {
     const d = this.open(key);
     const r = renderPage(d, page, scale);
-    d.destroy?.();
     return { width: r.width, height: r.height, rgba: toRGBA(r) };
   }
 
@@ -104,7 +129,6 @@ export class MupdfEngine {
   pageTexts(key: string): string[] {
     const d = this.open(key);
     const n = d.countPages();
-    d.destroy?.();
     const out: string[] = [];
     for (let i = 0; i < n; i++) out.push(textFromChars(this.chars(key, i)));
     return out;
@@ -113,7 +137,6 @@ export class MupdfEngine {
   private pageCount(key: string): number {
     const d = this.open(key);
     const n = d.countPages();
-    d.destroy?.();
     return n;
   }
 
@@ -219,11 +242,14 @@ export class MupdfEngine {
 
   /** §6.3: apply marks to the working copy; stores 'applied'. */
   applyMarks(marks: Mark[], faults?: RedactFaults): void {
-    this.load('applied', applyStage(this.get('working'), this.regions(marks), faults));
+    const regions = this.regions(marks);
+    this.releaseParsed();
+    this.load('applied', applyStage(this.get('working'), regions, faults));
   }
 
   /** §6.4–6.5 (+ §6.6 in Maximum mode). Stores 'output' (and 'intermediate'). Returns the output bytes. */
   clean(opts: RedactOptions): { output: Uint8Array; intermediate?: Uint8Array } {
+    this.releaseParsed();
     const redacted = cleanStage(this.get('applied'), opts.faults);
     this.unload('applied');
     if (!opts.maximum) {
@@ -236,6 +262,7 @@ export class MupdfEngine {
 
   /** §6.6 (Maximum mode): rasterise 'intermediate' into 'output'. */
   rasterise(opts: RedactOptions): Uint8Array {
+    this.releaseParsed();
     const raster = rasterise(this.get('intermediate'), opts.dpi, opts.rasterFaults);
     this.load('output', raster);
     return raster.slice();
@@ -250,15 +277,11 @@ export class MupdfEngine {
 
   checkB(key: string, regions: MarkRegion[], parts: { b2: boolean; b3: boolean }): { b1: GateDetail[]; b2: GateDetail[]; b3: GateDetail[] } {
     const d = this.open(key);
-    try {
-      return {
-        b1: checkB1(d, regions),
-        b2: parts.b2 ? checkB2(d, regions) : [],
-        b3: parts.b3 ? checkB3(d, regions) : [],
-      };
-    } finally {
-      d.destroy?.();
-    }
+    return {
+      b1: checkB1(d, regions),
+      b2: parts.b2 ? checkB2(d, regions) : [],
+      b3: parts.b3 ? checkB3(d, regions) : [],
+    };
   }
 
   checkC(key: string, needles: string[], maximum: boolean): GateDetail[] {
@@ -267,22 +290,12 @@ export class MupdfEngine {
 
   checkE(beforeKey: string, afterKey: string, regions: MarkRegion[]): { e1: GateDetail[]; e2: GateDetail[] } {
     const a = this.open(beforeKey), b = this.open(afterKey);
-    try {
-      return checkE(a, b, regions);
-    } finally {
-      a.destroy?.();
-      b.destroy?.();
-    }
+    return checkE(a, b, regions);
   }
 
   checkD(redactedKey: string, rasterKey: string, dpi: number): GateDetail[] {
     const a = this.open(redactedKey), b = this.open(rasterKey);
-    try {
-      return checkD(a, b, dpi);
-    } finally {
-      a.destroy?.();
-      b.destroy?.();
-    }
+    return checkD(a, b, dpi);
   }
 
   /** Check that a document opens and every page renders (§10.3). */

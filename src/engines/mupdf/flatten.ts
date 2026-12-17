@@ -5,7 +5,7 @@
 // deleted and marked-content property lists (which can carry ActualText) are dropped, so the
 // working copy the user marks contains exactly what is visible and nothing hidden.
 
-import { mupdf, openPdf, save, allObjects, nameOf } from './util';
+import { mupdf, openPdf, save, allObjects, nameOf, pageObject } from './util';
 import { parseContent, rewriteMarkedContent, serialize, type Operand } from '../../pdf/content';
 
 export type OpenInfo = {
@@ -51,7 +51,7 @@ function hasSignatures(doc: mupdf.PDFDocument): boolean {
     if (sigFlags.isNumber() && (sigFlags.asNumber() & 1)) return true;
   }
   for (let i = 0; i < doc.countPages(); i++) {
-    const annots = doc.loadPage(i).getObject().get('Annots');
+    const annots = pageObject(doc, i).get('Annots');
     for (let k = 0; k < annots.length; k++) {
       const a = annots.get(k);
       const ft = nameOf(a.get('FT')) ?? nameOf(a.get('Parent').get('FT'));
@@ -143,7 +143,7 @@ function rewriteOwner(
 /** Give each page its own Resources dictionary (two levels deep), so pruning is per page. */
 function unshareResources(doc: mupdf.PDFDocument): void {
   for (let i = 0; i < doc.countPages(); i++) {
-    const page = doc.loadPage(i).getObject();
+    const page = pageObject(doc, i);
     const res = page.getInheritable('Resources');
     const copy = doc.newDictionary();
     if (!res.isNull()) {
@@ -189,7 +189,7 @@ export function flatten(original: Uint8Array, password?: string): { working: Uin
   const hiddenOC = ocEvaluator(doc);
   let removed = 0;
   for (let i = 0; i < doc.countPages(); i++) {
-    const page = doc.loadPage(i).getObject();
+    const page = pageObject(doc, i);
     const { bytes, removed: r } = rewriteOwner(doc, readPageContents(page), page.getInheritable('Resources'), hiddenOC);
     writePageContents(doc, page, bytes);
     removed += r;
@@ -209,7 +209,7 @@ export function flatten(original: Uint8Array, password?: string): { working: Uin
   }
   unshareResources(doc);
   for (let i = 0; i < doc.countPages(); i++) {
-    const p = doc.loadPage(i).getObject();
+    const p = pageObject(doc, i);
     p.get('Resources').delete('Properties');
     p.delete('Annots');
   }

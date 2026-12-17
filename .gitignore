@@ -12,3 +12,4 @@ spike/tauri/web/
 spike/tauri/src-tauri/icons/
 src-tauri/target/
 src-tauri/gen/
+.scratch/

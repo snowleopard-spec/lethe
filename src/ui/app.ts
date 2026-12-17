@@ -50,13 +50,31 @@ class Workers {
     return new Workers({ mupdf, pdfjs, pdfium }, [w1, w2, w3]);
   }
 
+  /**
+   * A fresh MuPDF worker (a new, empty 2 GB heap) with the working copy reloaded. MuPDF's
+   * heap never shrinks and fragments on very large files; used once after it runs out.
+   */
+  async restartMupdf(working: Uint8Array): Promise<void> {
+    this.workers[0]?.terminate();
+    const w = new Worker(new URL('../workers/mupdf.worker.ts', import.meta.url), { type: 'module', name: 'mupdf' });
+    this.workers[0] = w;
+    this.engines.mupdf = await connect<MupdfEngine>(w);
+    await this.engines.mupdf.load('working', working.slice());
+  }
+
   terminate(): void {
     for (const w of this.workers) w.terminate();
     this.workers = [];
   }
 }
 
-type Doc = { name: string; original: Uint8Array; pages: PageInfo[]; info: OpenInfo };
+/** MuPDF (WebAssembly) ran out of memory: its messages are "malloc (N bytes) failed" and similar. */
+const OUT_OF_MEMORY = /\b(malloc|realloc|calloc)\b.*\bfailed\b|out of memory/i;
+/** Files this large get a fresh MuPDF worker before every run after the first. */
+const LARGE_FILE = 64e6;
+const isOutOfMemory = (gate: GateResult) => gate.checks.some((c) => c.details.some((d) => OUT_OF_MEMORY.test(d.message)));
+
+type Doc = { name: string; original: Uint8Array; working: Uint8Array; pages: PageInfo[]; info: OpenInfo };
 type Result = { gate: GateResult; output: Uint8Array; name: string };
 
 let idSeq = 0;
@@ -64,6 +82,8 @@ const newId = () => `m${Date.now().toString(36)}${(idSeq++).toString(36)}`;
 
 export class App {
   private phase: Phase = 'empty';
+  /** Redact & verify runs since the MuPDF worker was (re)started. */
+  private mupdfRuns = 0;
   private workers: Workers | null = null;
   private doc: Doc | null = null;
   private pendingFile: { name: string; bytes: Uint8Array } | null = null;
@@ -230,7 +250,8 @@ export class App {
       }
       const pages = await this.workers.engines.mupdf.pageInfos('working');
       if (!pages.length) throw new Error('This PDF has no pages.');
-      this.doc = { name: f.name, original: f.bytes, pages, info: r.info };
+      this.doc = { name: f.name, original: f.bytes, working: r.working, pages, info: r.info };
+      this.mupdfRuns = 0;
       log('opened', {
         ms: Math.round(performance.now() - t0), pages: pages.length, bytes: f.bytes.length, workingBytes: r.working.length,
         encrypted: r.info.encrypted, signed: r.info.signed, hiddenRemoved: r.info.hiddenContentRemoved,
@@ -561,13 +582,38 @@ export class App {
       text: this.marks.filter((m) => m.kind === 'text').length, area: this.marks.filter((m) => m.kind === 'area').length,
     });
     for (const m of this.marks) log('mark-geometry', { id: m.id, page: m.page, kind: m.kind, box: this.markPageQuads(m).flatMap((q) => { const b = quadBBox(q); return [b.x0, b.y0, b.x1, b.y1].map((v) => Math.round(v * 10) / 10); }) });
+    const once = () => redactAndVerify(this.workers!.engines, this.marks.slice(), { mode: this.maximum ? 'maximum' : 'normal', dpi: this.dpi }, (ev) => {
+      if (ev.state === 'active') stepStart.set(ev.step, performance.now());
+      else log('step', { step: ev.step, state: ev.state, ms: Math.round(performance.now() - (stepStart.get(ev.step) ?? t0)) });
+      this.steps.set(ev.step, ev.state);
+      this.renderPanel();
+    }, (what, ms) => log('timing', { what, ms }));
+    // Out of memory (very large files): once, with a fresh MuPDF worker.
+    const retry = async (why: string) => {
+      log('oom-retry', { why: why.replace(/\d+/g, 'N'), bytes: this.doc!.working.length });
+      this.steps = new Map(order.map((sid) => [sid, 'pending' as StepState]));
+      this.renderPanel();
+      await this.workers!.restartMupdf(this.doc!.working);
+      this.chars.clear();
+      this.mupdfRuns = 1;
+      return once();
+    };
     try {
-      const r = await redactAndVerify(this.workers.engines, this.marks.slice(), { mode: this.maximum ? 'maximum' : 'normal', dpi: this.dpi }, (ev) => {
-        if (ev.state === 'active') stepStart.set(ev.step, performance.now());
-        else log('step', { step: ev.step, state: ev.state, ms: Math.round(performance.now() - (stepStart.get(ev.step) ?? t0)) });
-        this.steps.set(ev.step, ev.state);
-        this.renderPanel();
-      }, (what, ms) => log('timing', { what, ms }));
+      if (this.mupdfRuns > 0 && this.doc.working.length > LARGE_FILE) {
+        // MuPDF's heap never shrinks: start each run on a large file with a clean one.
+        await timed('mupdf-restart', { bytes: this.doc.working.length }, () => this.workers!.restartMupdf(this.doc!.working));
+        this.chars.clear();
+        this.mupdfRuns = 0;
+      }
+      this.mupdfRuns++;
+      let r;
+      try {
+        r = await once();
+        if (isOutOfMemory(r.gate)) r = await retry('gate');
+      } catch (e) {
+        if (!OUT_OF_MEMORY.test(e instanceof Error ? e.message : String(e))) throw e;
+        r = await retry('error');
+      }
       log('gate', { passed: r.gate.passed, ms: Math.round(performance.now() - t0), outBytes: r.output.length, failed: r.gate.checks.filter((c) => !c.passed).map((c) => c.id).join(' ') });
       for (const c of r.gate.checks) {
         if (c.passed) continue;
@@ -583,7 +629,9 @@ export class App {
       this.phase = r.gate.passed ? 'passed' : 'failed';
     } catch (e) {
       this.result = {
-        gate: { passed: false, mode: this.maximum ? 'maximum' : 'normal', perMarkCoverage: {}, checks: [{ id: 'C', name: 'Pipeline', passed: false, summary: 'Stopped', details: [{ message: `Redaction stopped: ${e instanceof Error ? e.message : String(e)}` }] }] },
+        gate: { passed: false, mode: this.maximum ? 'maximum' : 'normal', perMarkCoverage: {}, checks: [{ id: 'C', name: 'Pipeline', passed: false, summary: 'Stopped', details: [{ message: OUT_OF_MEMORY.test(String(e instanceof Error ? e.message : e))
+          ? `Not enough memory for this ${Math.round(this.doc.working.length / 1e6)} MB PDF. Split it into smaller files and redact them one at a time.`
+          : `Redaction stopped: ${e instanceof Error ? e.message : String(e)}` }] }] },
         output: new Uint8Array(0),
         name: '',
       };

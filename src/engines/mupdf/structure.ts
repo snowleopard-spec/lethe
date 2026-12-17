@@ -1,6 +1,6 @@
 // Check C: clean-file structure (§7.4, and the tighter Maximum-mode rules of §7.6).
 
-import { mupdf, allObjects, nameOf } from './util';
+import { mupdf, allObjects, nameOf, pageObject } from './util';
 import { readPageContents } from './flatten';
 import { parseContent, resourceUse, IMAGE_ONLY_OPS, bytesToLatin1, ContentSyntaxError } from '../../pdf/content';
 import { jpegHasForbiddenSegments, filterNames } from '../../pdf/jpeg';
@@ -323,7 +323,7 @@ function unusedResources(doc: mupdf.PDFDocument, all: Array<[number, mupdf.PDFOb
     }
   };
   for (let i = 0; i < doc.countPages(); i++) {
-    const p = doc.loadPage(i).getObject();
+    const p = pageObject(doc, i);
     owner(readPageContents(p), p.getInheritable('Resources'), -1);
   }
   for (const [num, ref] of all) {
@@ -342,7 +342,7 @@ function unusedResources(doc: mupdf.PDFDocument, all: Array<[number, mupdf.PDFOb
 
 function maximumRules(doc: mupdf.PDFDocument, all: Array<[number, mupdf.PDFObject]>, fail: Fail): void {
   for (let i = 0; i < doc.countPages(); i++) {
-    const p = doc.loadPage(i).getObject();
+    const p = pageObject(doc, i);
     const res = p.getInheritable('Resources');
     res.forEach((_v, k) => {
       if (String(k) !== 'XObject' && String(k) !== 'ProcSet') fail({ page: i, message: `page ${i + 1}: resource /${String(k)} is not allowed in Maximum mode` });

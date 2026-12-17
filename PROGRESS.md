@@ -365,3 +365,41 @@ Problems: one flaky WebKit timeout waiting for a download in the full-session te
 passed alone and on a full rerun (26/26). Watch for it.
 
 Tests: 121 unit/integration, 26 e2e (13 per engine), 4 Rust.
+
+### 12. Out of memory on a 184 MB PDF (2026-12-17, in progress)
+
+The owner's logs of 22:43 and 22:56 show a 184 MB, 17-page PDF stopping with MuPDF
+"malloc … failed". MuPDF runs in WebAssembly with a 2 GB heap that never shrinks.
+
+Step by step:
+
+1. Cause: `MupdfEngine.open()` parsed a fresh copy of the whole file on every call
+   (page infos, chars, render, every check), and pages that were loaded but never
+   destroyed kept those copies alive until garbage collection.
+2. Fix in `src/engines/mupdf/`: one parsed document per key, cached until the key
+   changes (`engine.ts`), and closed before the apply, clean and rasterise steps, which
+   make their own whole-file copies. Every loaded page is now destroyed after use
+   (`util.ts` `pageObject()`, `checks.ts`, `flatten.ts`, `redact.ts`, `structure.ts`).
+3. Fix in `src/ui/app.ts`: files over 64 MB get a fresh MuPDF worker before every run
+   after the first; an out-of-memory failure is retried once on a fresh worker; if it
+   still fails, the message says the file is too large to redact in one go and to split it.
+4. Stress fixtures from `.scratch/big.mjs` (random-pixel images, 17 pages):
+   `tests/fixtures/zz-big.pdf` 193 MB and `zz-big2.pdf` 386 MB, with throwaway tests
+   `tests/integration/zz-big*.test.ts` and `tests/e2e/zz-big.spec.ts` (not to be committed).
+   193 MB: opens in 0.4 s, 8 runs in a row (normal and Maximum) all pass at 7.5–12.4 s.
+5. Session closed by mistake before anything was committed; resumed 23:10. Type check
+   clean; `npm test` 121/121 pass with the changes.
+6. Owner's log `20261217-225611` confirms the cause: `apply-error` "malloc (184498189
+   bytes) failed", then check A "MuPDF could not read the redacted file".
+7. 386 MB in the Node harness: run 0 passes (42 s); run 1 fails with realloc, as expected,
+   because the harness has no fresh-worker step.
+8. e2e through the real app, 193 MB (the owner's size), two runs in a row: **Verified,
+   Verified** in Chromium and WebKit (17 s and 13 s per run).
+9. e2e, 386 MB: runs out of memory even on a fresh worker (realloc 368 MB in the apply
+   step), so this size stays out of reach in a 2 GB WebAssembly heap. It now ends in the
+   clear message "Not enough memory for this 386 MB PDF. Split it into smaller files…",
+   checked in Chromium and WebKit (`tests/e2e/zz-big3.spec.ts`, throwaway).
+10. Full suites with the change: type check clean, `npm test` 121/121, `npm run e2e`
+    26/26 (13 Chromium + 13 WebKit), `cargo test` 4/4. The throwaway stress tests and the
+    two big fixtures were moved to `.scratch/` (gitignored); regenerate a fixture with
+    `node .scratch/big.mjs <out.pdf> [pages]` (17 pages ≈ 193 MB). Nothing large committed.
