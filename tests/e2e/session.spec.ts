@@ -115,7 +115,7 @@ test('a failing gate shows NOT SAVED and no Download button', async ({ page }) =
   await expect(page.locator('.panel-head h2')).toHaveText(/Not saved/i);
   await expect(page.getByRole('button', { name: 'Download' })).toHaveCount(0);
   await expect(page.getByText('extends beyond your box')).toBeVisible();
-  await page.getByRole('button', { name: 'Back to editing' }).click();
+  await page.getByRole('button', { name: 'Edit marks' }).click();
   await expect(page.getByRole('button', { name: 'Redact & verify' })).toBeEnabled();
 });
 
@@ -225,18 +225,52 @@ test('the highlight follows the pointer: to the character, past the line end, an
   await expect(page.locator('.mark-row')).toHaveCount(1);
 });
 
-test('after Back to editing, new text can be marked and re-selecting replaces a mark', async ({ page }) => {
+test('after a result, marking more text continues editing without a button; re-selecting replaces a mark', async ({ page }) => {
   await open(page, '01-plain.pdf');
   await page.waitForSelector('.page canvas.render');
   await (await dragText(page, LINE.ordinary))();
   await expect(page.locator('.mark-row')).toHaveCount(1);
   await redact(page);
-  await page.getByRole('button', { name: 'Back to editing' }).click();
-  await (await dragText(page, LINE.after))();
-  await expect(page.locator('.mark-row')).toHaveCount(2);
+  await expect(page.locator('.panel-head h2')).toHaveText(/Verified/i);
+  await expect(page.getByRole('button', { name: 'Back to editing' })).toHaveCount(0);
+  await (await dragText(page, LINE.after))(); // straight on the page
+  await expect(page.locator('.mark-row')).toHaveCount(2); // result discarded, back to the list
+  await expect(page.getByRole('button', { name: 'Download' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Redact & verify' })).toBeEnabled();
   // Re-select part of the first line: replaces that mark instead of being ignored.
   await (await dragText(page, LINE.ordinary, 0.13, 0.25))();
   await expect(page.locator('.mark-row')).toHaveCount(2);
+});
+
+test('the drag highlight is clearly visible on the page', async ({ page }) => {
+  await open(page, '01-plain.pdf');
+  await page.waitForSelector('.page canvas.render');
+  await page.waitForTimeout(300);
+  const b = (await page.locator('.page').boundingBox())!;
+  const y = b.y + b.height * LINE.ordinary;
+  // A blank spot on the line's row, right of the text, before and during a drag that covers it.
+  const spot = { x: b.x + b.width * 0.36, y };
+  const pixel = async () => {
+    const png = await page.screenshot({ clip: { x: spot.x - 1, y: spot.y - 1, width: 2, height: 2 } });
+    return png;
+  };
+  const before = await pixel();
+  await page.mouse.move(b.x + b.width * 0.125, y);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width * 0.42, y, { steps: 4 });
+  const during = await pixel();
+  await page.mouse.up();
+  const rgb = async (png: Buffer) => page.evaluate(async (data) => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + data;
+    await img.decode();
+    const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+    const g = c.getContext('2d')!; g.drawImage(img, 0, 0);
+    return [...g.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+  }, png.toString('base64'));
+  const [a, d] = [await rgb(before), await rgb(during)];
+  const diff = Math.max(...a.map((v, i) => Math.abs(v - d[i])));
+  expect(diff, `page ${a} vs highlight ${d}`).toBeGreaterThan(40);
 });
 
 test('the side panel keeps its width with long unbroken text', async ({ page }) => {

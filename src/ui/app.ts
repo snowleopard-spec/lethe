@@ -145,7 +145,8 @@ export class App {
 
   // ---------- state helpers ----------
 
-  private get editable(): boolean { return this.phase === 'editing'; }
+  /** Marks can be changed while editing and on a result: changing them discards the result. */
+  private get editable(): boolean { return this.phase === 'editing' || this.phase === 'passed' || this.phase === 'failed'; }
 
   private setTool(t: 'text' | 'box'): void {
     this.tool = t;
@@ -155,6 +156,7 @@ export class App {
   }
 
   private marksChanged(): void {
+    if (this.phase === 'passed' || this.phase === 'failed') this.leaveResult('mark-change');
     this.result = null;
     this.render();
     window.clearTimeout(this.dupTimer);
@@ -607,12 +609,17 @@ export class App {
     window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
 
-  private backToEditing(): void {
-    log('back-to-editing', { marks: this.marks.length });
+  /** Leave a result (its output is discarded) and continue editing. */
+  private leaveResult(why: 'mark-change' | 'button'): void {
+    log('back-to-editing', { marks: this.marks.length, why });
     this.phase = 'editing';
     this.result = null;
     this.highlight = null;
     this.steps.clear();
+  }
+
+  private backToEditing(): void {
+    this.leaveResult('button');
     this.render();
   }
 
@@ -862,13 +869,11 @@ export class App {
     }
     this.panel.append(scroll);
     const foot = h('div', { class: 'panel-foot' });
-    if (passed) {
-      foot.append(h('button', { type: 'button', class: 'primary light', onclick: () => this.download() }, icon('download', 16), 'Download'));
-      foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => this.backToEditing() }, icon('back', 15), 'Back to editing'));
-    } else {
-      foot.append(h('button', { type: 'button', class: 'primary', onclick: () => this.backToEditing() }, icon('back', 16), 'Back to editing'));
-    }
-    foot.append(h('div', { class: 'foot-note' }, 'Original stays untouched'));
+    if (passed) foot.append(h('button', { type: 'button', class: 'primary light', onclick: () => this.download() }, icon('download', 16), 'Download'));
+    foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => this.backToEditing() }, icon('back', 15), 'Edit marks'));
+    foot.append(h('div', { class: 'foot-note' }, passed
+      ? 'To redact more, keep marking on the page: this result is then discarded.'
+      : 'Adjust the marks on the page, then Redact & verify again.'));
     this.panel.append(foot);
   }
 

@@ -21,23 +21,23 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   `1b374de323ada5449647aa9a49395e9cc13c23af`. Contains feedback rounds 1 and 2: live
   character-level highlight, fixed sidebar, automatic diagnostic log, the MuPDF TJ-shift
   workaround (the cause of the owner's NOT SAVED failures), warmed verifier engines.
-- **Owner's feedback** (`/Users/Shared/Lethe-Feedback.md`): sidebar ✔ fixed; drag
-  highlight ✔ fixed twice (round 2 = character-level, follows the pointer); "can't
-  select after Back to editing" ✔ likely fixed (overlapping selections now replace);
-  NOT SAVED failures ✔ cause found and fixed (TJ shift); logging ✔ built; slowness:
-  first-run delay fixed, the rest waiting for logs from larger documents.
-- **Logs received:** 1 (`/Users/Shared/Lethe-logs/20261217-212242-lethe.log`, read with
-  `npm run logs`).
-- **Tests:** 119 unit/integration (Vitest, 33 fixtures), 4 Rust, 22 e2e (11 Chromium +
-  11 WebKit), the network probe (7 checks + control).
+- **Owner's feedback** (`/Users/Shared/Lethe-Feedback.md` and chat): sidebar ✔;
+  drag highlight ✔ round 3 (it was invisible; now coral, tested by pixels); "Back to
+  editing" ✔ removed, editing continues from a result; NOT SAVED ✔ two causes fixed
+  (round 2: MuPDF TJ shift, check E; round 3: PDFium page-size flooring, check B1);
+  logging ✔; slowness: first-run delay fixed, waiting for logs from larger documents.
+- **Logs received:** 2 in `/Users/Shared/Lethe-logs/` (read with
+  `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
+- **Tests:** 121 unit/integration (Vitest, 34 fixtures), 4 Rust, 24 e2e (12 Chromium +
+  12 WebKit), the network probe (7 checks + control).
 - **Git:** `main` pushed to `snowleopard-spec/lethe`, last commit `6503482` plus this
   progress update.
 
 ## Next steps
 
 1. **Owner, on the main account:** update with `bash /Users/Shared/Lethe-install.sh`;
-   retry the PDF that failed, check the highlight follows the pointer, use it on larger
-   real PDFs; then send the log (`bash /Users/Shared/Lethe-send-logs.sh --clear`, see
+   retry the PDF that failed (round 3 build), check the coral highlight follows the
+   pointer and that marking after a result just continues; use it on larger real PDFs; then send the log (`bash /Users/Shared/Lethe-send-logs.sh --clear`, see
    SETUP.md) and say which session was slow or failed.
 2. **pygolab, from that log:** confirm the TJ fix on the real document; find where time
    goes on multi-page documents. Suspects, in order: check E renders every page twice at
@@ -328,3 +328,27 @@ Problems and how they were solved:
   exist.
 
 Tests: 119 unit/integration, 22 e2e (11 per engine), 4 Rust.
+
+### 10. Feedback round 3: PDFium edge pixels, invisible highlight, no Back button (2026-12-17)
+
+Step by step:
+
+1. Read the second log: the TJ fix worked (check E passed every time); every NOT SAVED
+   was now check B1 on PDFium, ~24 non-black pixels per failing line.
+2. Reproduced with the log's mark geometry on an exact-A4 page: the black boxes are
+   written correctly, but PDFium's bitmap is 1190×1682 (page size floored to whole points
+   before scaling), so B1's pixel positions drifted by up to ~2 px at the far edges.
+3. Fix: PDFium B1 measures with the bitmap's real per-axis scale. Fixture 34.
+4. Highlight: found it was invisible (pale grey on near-white), not mis-tracked. Coral at
+   32 %; screenshot-based e2e test.
+5. Editing continues straight from a result; changing marks discards it. "Back to
+   editing" replaced by an optional "Edit marks".
+
+Problems and how they were solved:
+
+- **First reproduction attempts failed check A, not B:** the test marks used a needle
+  ("x", then "qqzz") that the engines count differently; irrelevant to B, ignored.
+- **Round 2 "fixed" the highlight without the owner seeing a change:** tests checked the
+  highlight's position, never that it was visible. The new test compares pixels.
+
+Tests: 121 unit/integration (34 fixtures), 24 e2e (12 per engine), 4 Rust.

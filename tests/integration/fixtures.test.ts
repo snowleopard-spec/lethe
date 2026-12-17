@@ -51,6 +51,7 @@ const CASES: Case[] = [
   { file: '30-devicen-process.pdf', marks: [{ find: SECRET }] },
   { file: '31-tj-kerning.pdf', marks: [{ find: SECRET }] },
   { file: '32-tj-scaled.pdf', marks: [{ find: SECRET }] },
+  { file: '34-a4-edges.pdf', marks: [{ find: SECRET }] },
   { file: '33-tj-cid.pdf', marks: [{ find: 'MIDDLE' }], extra: (out) => { const t = textIn(out); expect(t).not.toContain('MIDDLE'); expect(t).toContain('right part that must not move'); } },
 ];
 

@@ -130,7 +130,8 @@ svg.icon { flex: none; }
 .mk.selected .mk-area { fill: rgba(255, 92, 77, 0.12); }
 .page.applying .mk .mk-text, .page.applying .mk .mk-area, .page.done .mk .mk-text, .page.done .mk .mk-area { fill: #000; stroke: #000; stroke-dasharray: none; }
 .page.applying .mk .mk-under, .page.done .mk .mk-under { stroke: #000; }
-.sel-preview { fill: rgba(237, 237, 239, 0.16); }
+/* Live drag highlight: must stand out on the near-white page (#FAFAF7). */
+.sel-preview { fill: rgba(255, 92, 77, 0.32); }
 .box-preview { fill: var(--area-tint); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 4; }
 .fail-outline { fill: none; stroke: var(--accent); stroke-width: 2; }
 

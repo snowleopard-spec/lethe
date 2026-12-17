@@ -346,6 +346,14 @@ def('33-tj-cid.pdf', () => {
   }]), 'garbage=4,compress');
 });
 
+// A4 in exact points (595.276 × 841.89, as Word writes it), the secret near the bottom
+// right: PDFium's binding floors the page size, which once made check B1 fail on the
+// black box's edge pixels (owner's log, 2026-12-17).
+def('34-a4-edges.pdf', () => save(mdoc([{
+  box: [0, 0, 595.276, 841.89],
+  content: [line(72, 790, 'A4 page, secret near the bottom right.'), line(300, 60, `Ref ${SECRET} (confidential) end`), line(72, 40, 'Last ordinary line.')].join('\n'),
+}]), 'garbage=4,compress'));
+
 for (const [file, build] of Object.entries(fixtures)) {
   write(file, await build());
 }

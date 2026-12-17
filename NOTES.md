@@ -276,3 +276,32 @@ trimmed, one quad per line.
 rest was building the "before" counts, where pdf.js and PDFium extract the working copy's
 text (pdf.js starts cold). Their page texts are now cached per document, warmed in the
 background right after opening, and the three engines are asked in parallel.
+
+## Feedback round 3: second log (2026-12-17)
+
+Owner: "the cursor issue persists", "still having issues when I try to redact text",
+"I don't like having to click Back to continue redacting". Log
+`/Users/Shared/Lethe-logs/20261217-221619-lethe.log`, build `0.2.0+6503482`.
+
+**TJ fix confirmed:** check E passed on every run (it failed on every run before).
+
+**New failure, check B1 on PDFium only:** each multi-line mark near the right or bottom of
+the A4 page failed with ~24 non-black pixels (one pixel row or column, e.g. "23 of 14582").
+**Cause: the PDFium binding floors the page size in points before scaling** (595.276 ×
+841.89 → 595 × 841, so a 2× bitmap is 1190 × 1682 instead of 1190.55 × 1683.78) and
+squashes the page into it. B1 assumed exactly 2 px per point, so near the far edges its
+1-pixel inset landed on the black box's anti-aliased edge. The redaction was right; the
+measurement was off. Fix: PDFium's B1 uses the real scale per axis (bitmap size ÷
+`getOriginalSize()`, swapped for rotated pages); `Raster` gained optional `sx`/`sy`.
+Fixture 34 (exact-A4 page, secret near the bottom right) fails without the fix.
+
+**"The highlight does not track the cursor":** the tracking was right (the round-2 e2e
+test passed) but the drag highlight was `rgba(237,237,239,0.16)` on a `#FAFAF7` page,
+i.e. invisible: you saw nothing until release. Now `rgba(255,92,77,0.32)`. New e2e test
+compares a screenshot pixel before and during a drag (fails with the old colour).
+
+**No more "Back to editing":** the page stays editable on a result (passed or failed).
+Any change to the marks discards the result (and its output, so a stale file can never be
+downloaded) and returns to the marks list. The result panel keeps an optional "Edit
+marks" button for removing marks from the list. Deviates from SPEC.md §5 (lines 111,
+173–174), at the owner's request.

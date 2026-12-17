@@ -52,8 +52,14 @@ export class PdfiumEngine {
       for (const page of pages) {
         const p = d.getPage(page);
         const r = await p.render({ scale, render: 'bitmap', colorSpace: 'RGBA' });
+        // The binding floors the page size in points before scaling (595.28 → 595), so the
+        // bitmap is a little smaller than page × scale: measure the real scale per axis
+        // (owner's log 2026-12-17: one edge pixel row/column failed on A4 pages).
+        const { originalWidth: ow, originalHeight: oh } = p.getOriginalSize();
         p.close();
-        const raster = { width: r.width, height: r.height, n: 4, data: r.data, scale };
+        const swapped = Math.abs(r.width / ow - r.height / oh) > Math.abs(r.width / oh - r.height / ow);
+        const [pw, ph] = swapped ? [oh, ow] : [ow, oh];
+        const raster = { width: r.width, height: r.height, n: 4, data: r.data, scale, sx: r.width / pw, sy: r.height / ph };
         for (const reg of regions.filter((x) => x.page === page)) {
           for (const q of reg.box) {
             const { bad, total } = countNotBlack(raster, q);

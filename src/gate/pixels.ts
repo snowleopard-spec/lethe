@@ -3,7 +3,11 @@
 import type { PdfQuad, PdfRect } from '../model/types';
 import { insideDistance, quadBBox } from '../model/geometry';
 
-export type Raster = { width: number; height: number; n: number; data: Uint8ClampedArray | Uint8Array; scale: number };
+/**
+ * `scale` maps page units to pixels; `sx`/`sy`, when given, override it per axis (PDFium's
+ * binding floors the page size before scaling, so its bitmap is slightly squashed).
+ */
+export type Raster = { width: number; height: number; n: number; data: Uint8ClampedArray | Uint8Array; scale: number; sx?: number; sy?: number };
 
 export const NEAR_BLACK = 16;
 
@@ -12,15 +16,15 @@ export const NEAR_BLACK = 16;
  * must have each colour channel ≤ 16. Returns the number of offending pixels.
  */
 export function countNotBlack(r: Raster, quad: PdfQuad): { bad: number; total: number } {
-  const s = r.scale;
+  const sx = r.sx ?? r.scale, sy = r.sy ?? r.scale;
   const bb = quadBBox(quad);
-  const x0 = Math.max(0, Math.floor(bb.x0 * s)), x1 = Math.min(r.width - 1, Math.ceil(bb.x1 * s));
-  const y0 = Math.max(0, Math.floor(bb.y0 * s)), y1 = Math.min(r.height - 1, Math.ceil(bb.y1 * s));
-  const inset = 1 / s; // one device pixel, in page units
+  const x0 = Math.max(0, Math.floor(bb.x0 * sx)), x1 = Math.min(r.width - 1, Math.ceil(bb.x1 * sx));
+  const y0 = Math.max(0, Math.floor(bb.y0 * sy)), y1 = Math.min(r.height - 1, Math.ceil(bb.y1 * sy));
+  const inset = 1 / Math.min(sx, sy); // one device pixel, in page units
   let bad = 0, total = 0;
   for (let y = y0; y <= y1; y++) {
     for (let x = x0; x <= x1; x++) {
-      if (insideDistance(quad, (x + 0.5) / s, (y + 0.5) / s) < inset) continue;
+      if (insideDistance(quad, (x + 0.5) / sx, (y + 0.5) / sy) < inset) continue;
       total++;
       const o = (y * r.width + x) * r.n;
       // Channels: first three (RGB or BGR; order does not matter for this test).
