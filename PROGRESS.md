@@ -524,3 +524,11 @@ Owner's log `20261217-234559` (build `df09590`):
 7. Published `0.2.0+16af901`, CDHash `7641bfc09bd317de4328a92441f62d49a9419b55`. Not yet tried in the real app:
    `webview.eval` under the page's CSP is expected to work (native evaluation is not
    subject to CSP); if not, the 20 s timeout shows "could not confirm".
+
+### 16. Housekeeping (2026-12-18)
+
+1. Deleted the generated stress PDFs in `.scratch/` (1.3 GB). Kept the scripts and
+   throwaway tests (`.scratch/big.mjs`, `.scratch/edrift.mjs`, `.scratch/tests/`), which
+   are gitignored. To redo the memory tests: `node .scratch/big.mjs .scratch/zz-big.pdf 17`
+   (≈193 MB; 22 pages ≈ 250 MB, 24 ≈ 272 MB, 34 ≈ 386 MB), copy the spec into
+   `tests/e2e/` and run it with `BIG=<path>`; the e2e specs expect paths as in §12–13.
