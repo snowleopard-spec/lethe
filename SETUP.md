@@ -2,8 +2,8 @@
 
 Lethe is a single Mac app, `Lethe.app`. There's no server, no port and no background
 process. The `pygolab` account builds it and publishes it to `/Users/Shared/Lethe.app`.
-On the main account, the install script checks that copy and installs it into your own
-`~/Applications`.
+On the main account, the install script checks a copy of it and installs it into your
+own `~/Applications`.
 
 You don't need the repo, GitHub access, Python, Node or npm on the main account. Don't
 run `npm install` or any build there.
@@ -28,16 +28,10 @@ less /Users/Shared/Lethe-install.sh
 
 Press `q` to quit.
 
-**2. Keep your own copy of it:**
+**2. Run it:**
 
 ```sh
-mkdir -p ~/bin && cp /Users/Shared/Lethe-install.sh ~/bin/lethe-install.sh
-```
-
-**3. Run your copy:**
-
-```sh
-bash ~/bin/lethe-install.sh
+bash /Users/Shared/Lethe-install.sh
 ```
 
 It prints each check with `ok`, then the version and the CDHash, then asks
@@ -46,13 +40,15 @@ It prints each check with `ok`, then the version and the CDHash, then asks
 If any line says **STOP**, nothing was installed: don't work around it, report what it
 said.
 
-**4. Keep Lethe in the Dock:** right-click its Dock icon → Options → Keep in Dock.
-
-Why your own copy: `/Users/Shared` is writable by the `pygolab` account, so a script run
-straight from there could be changed without you noticing, and its checks would mean
-nothing. Your copy in `~/bin` only changes when you replace it.
+**3. Keep Lethe in the Dock:** right-click its Dock icon → Options → Keep in Dock.
 
 Don't run the script with `sudo`.
+
+A note on the trade-off: the script is published by `pygolab`, like the app, so its
+checks aren't independent of the build. They catch a damaged or half-finished copy
+and a build with unexpected permissions, unless the same publish also changed the
+script. Keeping your own reviewed copy (for example in `~/bin`) would make the checks
+independent; this setup runs the shared one for simplicity.
 
 ## Updates
 
@@ -62,22 +58,13 @@ After a new build is published on `pygolab`:
 2. Run:
 
    ```sh
-   bash ~/bin/lethe-install.sh
+   bash /Users/Shared/Lethe-install.sh
    ```
 
    and type `y` when asked.
 
 That's all. The installed app is only replaced once the new copy has passed every
 check, so a failed update leaves your working Lethe as it was.
-
-If a build comes with a changed install script, compare before replacing your copy:
-
-```sh
-diff ~/bin/lethe-install.sh /Users/Shared/Lethe-install.sh
-```
-
-No output means it's unchanged. If it changed, read the difference, then copy it again
-with step 2 of *First install*.
 
 ## Opening Lethe day to day
 
@@ -167,7 +154,7 @@ all of Lethe's connections at OS level. Lethe never needs the internet, so a
 ## Uninstall
 
 ```sh
-rm -rf ~/Applications/Lethe.app ~/Library/Containers/com.lethe.app ~/bin/lethe-install.sh
+rm -rf ~/Applications/Lethe.app ~/Library/Containers/com.lethe.app
 ```
 
 Then remove it from the Dock.

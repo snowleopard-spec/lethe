@@ -1,12 +1,12 @@
 #!/bin/bash
 # Install or update Lethe on the main account (SETUP.md, SPEC_B B7).
 #
-#   bash ~/bin/lethe-install.sh
+#   bash /Users/Shared/Lethe-install.sh
 #
 # Copies /Users/Shared/Lethe.app to ~/Applications/Lethe.app.new, checks the copy
 # (signature, one executable, no nested code, exactly four permissions), asks before
 # swapping it in, then opens it. Nothing is replaced unless every check passes.
-# Run it from your own copy, not from /Users/Shared (see SETUP.md). Never with sudo.
+# Never run it with sudo.
 #
 # For testing only: LETHE_SOURCE, LETHE_INSTALL_DIR, LETHE_NO_OPEN=1, LETHE_YES=1.
 set -euo pipefail

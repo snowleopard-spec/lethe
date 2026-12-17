@@ -247,5 +247,6 @@ Problems and how they were solved:
   changed).
 - Fix during testing: the "is Lethe running?" check now looks only at the current
   user's processes, so Lethe open on `pygolab` doesn't block the main account.
-- `SETUP.md`: the main account reviews the script once and runs its own copy from
-  `~/bin`, because `/Users/Shared` is writable by `pygolab`.
+- `SETUP.md`: the owner chose to run the shared copy (`bash /Users/Shared/Lethe-install.sh`)
+  rather than keep a reviewed copy in `~/bin`. Trade-off noted in `SETUP.md`: the checks
+  are then not independent of `pygolab`.
