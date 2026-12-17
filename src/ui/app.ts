@@ -10,14 +10,16 @@ import type { PdfiumEngine } from '../engines/pdfium';
 import { openDocument, redactAndVerify } from '../pipeline/run';
 import type { StepId } from '../gate/gate';
 import { ENGINE_NAMES } from '../gate/gate';
-import type { GateResult, Mark, PageInfo, PdfQuad, PdfRect, Word } from '../model/types';
+import type { Char, GateResult, Mark, PageInfo, PdfQuad, PdfRect } from '../model/types';
 import type { OpenInfo } from '../engines/mupdf/flatten';
 import { pageQuadToUser, screenRectToUser } from '../model/coords';
 import { quadBBox, quadsIntersect, rectToQuad, transformQuad, normRect } from '../model/geometry';
 
 type Phase = 'empty' | 'opening' | 'password' | 'editing' | 'applying' | 'passed' | 'failed';
 type StepState = 'pending' | 'active' | 'done' | 'failed';
-type TextDrag = { kind: 'text'; page: number; down: [number, number]; at: [number, number]; words: Word[] | null; anchor: number; current: number; ended: boolean; markId?: string };
+type TextDrag = { kind: 'text'; page: number; down: [number, number]; at: [number, number]; chars: Char[] | null; anchor: number; current: number; ended: boolean; markId?: string };
+/** One text line of a page: its bounding box and the indexes of its characters. */
+type TextLine = { x0: number; y0: number; x1: number; y1: number; idx: number[] };
 type BoxDrag = { kind: 'box'; page: number; x0: number; y0: number; x1: number; y1: number };
 type Drag = TextDrag | BoxDrag;
 
@@ -78,7 +80,8 @@ export class App {
   private result: Result | null = null;
   private highlight: { page: number; rect: PdfRect } | null = null;
   private duplicates: Record<string, number> = {};
-  private words = new Map<number, Word[]>();
+  private chars = new Map<number, Char[]>();
+  private lineCache = new WeakMap<Char[], TextLine[]>();
   private findStatus = '';
   private showHelp = false;
 
@@ -185,7 +188,7 @@ export class App {
     this.result = null;
     this.highlight = null;
     this.duplicates = {};
-    this.words.clear();
+    this.chars.clear();
     this.thumbs = [];
     this.steps.clear();
     this.page = 0;
@@ -236,6 +239,10 @@ export class App {
       this.phase = 'editing';
       this.render();
       void this.renderThumbs();
+      // Warm the verifier engines (pdf.js starts cold): their text of the working copy is
+      // cached for the gate's "before" counts, so the first Redact & verify isn't slower.
+      const w = this.workers;
+      void timed('warm', {}, () => Promise.all([w.engines.pdfjs.pageTexts('working'), w.engines.pdfium.pageTexts('working')])).catch(() => {});
     } catch (e) {
       this.closeDocument();
       this.pendingFile = null;
@@ -248,32 +255,82 @@ export class App {
 
   // ---------- marking ----------
 
-  private async pageWords(page: number): Promise<Word[]> {
-    let w = this.words.get(page);
-    if (!w) {
+  private async pageChars(page: number): Promise<Char[]> {
+    let c = this.chars.get(page);
+    if (!c) {
       const t0 = performance.now();
-      w = await this.workers!.engines.mupdf.words('working', page);
-      log('words', { page, n: w.length, ms: Math.round(performance.now() - t0) });
-      this.words.set(page, w);
+      c = await this.workers!.engines.mupdf.charsOn('working', page);
+      log('chars', { page, n: c.length, ms: Math.round(performance.now() - t0) });
+      this.chars.set(page, c);
     }
-    return w;
+    return c;
   }
 
-  private markFromWords(page: number, words: Word[]): Extract<Mark, { kind: 'text' }> | null {
-    if (!words.length || !this.doc) return null;
+  /** The text lines of a page (cached per character list). */
+  private textLines(chars: Char[]): TextLine[] {
+    let lines = this.lineCache.get(chars);
+    if (lines) return lines;
+    const byLine = new Map<number, TextLine>();
+    chars.forEach((ch, i) => {
+      if (/\s/.test(ch.c)) { byLine.get(ch.line)?.idx.push(i); return; }
+      const b = quadBBox(ch.quad);
+      const l = byLine.get(ch.line);
+      if (!l) byLine.set(ch.line, { ...b, idx: [i] });
+      else { l.x0 = Math.min(l.x0, b.x0); l.y0 = Math.min(l.y0, b.y0); l.x1 = Math.max(l.x1, b.x1); l.y1 = Math.max(l.y1, b.y1); l.idx.push(i); }
+    });
+    lines = [...byLine.values()].filter((l) => Number.isFinite(l.x0));
+    this.lineCache.set(chars, lines);
+    return lines;
+  }
+
+  /**
+   * The character a pointer position selects: the nearest text line (vertically first),
+   * then the character under the pointer on it, or the first/last one if the pointer is
+   * beyond the line. `strict`: -1 unless the pointer is close to text (to start a drag).
+   */
+  private hitChar(chars: Char[], x: number, y: number, strict: boolean): number {
+    const lines = this.textLines(chars);
+    let best: TextLine | null = null, bestScore = Infinity, bestDx = 0, bestDy = 0;
+    for (const l of lines) {
+      const dy = y < l.y0 ? l.y0 - y : y > l.y1 ? y - l.y1 : 0;
+      const dx = x < l.x0 ? l.x0 - x : x > l.x1 ? x - l.x1 : 0;
+      const score = dy * 4 + dx;
+      if (score < bestScore) { bestScore = score; best = l; bestDx = dx; bestDy = dy; }
+    }
+    if (!best) return -1;
+    const k = this.cssScale();
+    if (strict && (bestDy > 6 / k + 2 || bestDx > 14 / k + 4)) return -1;
+    const visible = best.idx.filter((i) => !/\s/.test(chars[i].c));
+    let pick = visible[0], pickD = Infinity;
+    for (const i of best.idx) {
+      const b = quadBBox(chars[i].quad);
+      const d = x < b.x0 ? b.x0 - x : x > b.x1 ? x - b.x1 : 0;
+      if (d < pickD) { pickD = d; pick = i; }
+    }
+    return pick;
+  }
+
+  /** A text mark from a run of characters (reading order): one quad per line, spaces trimmed. */
+  private markFromChars(page: number, run: Char[]): Extract<Mark, { kind: 'text' }> | null {
+    if (!this.doc) return null;
     const info = this.doc.pages[page];
     const quads: PdfQuad[] = [];
-    const lines: string[] = [];
+    const texts: string[] = [];
     let start = 0;
-    for (let i = 1; i <= words.length; i++) {
-      if (i === words.length || words[i].line !== words[start].line) {
-        const a = words[start].quad, b = words[i - 1].quad;
-        quads.push(pageQuadToUser(info, [a[0], a[1], b[2], b[3], a[4], a[5], b[6], b[7]]));
-        lines.push(words.slice(start, i).map((w) => w.text).join(' '));
-        start = i;
-      }
+    for (let i = 1; i <= run.length; i++) {
+      if (i < run.length && run[i].line === run[start].line) continue;
+      const seg = run.slice(start, i);
+      start = i;
+      let a = 0, b = seg.length - 1;
+      while (a <= b && /\s/.test(seg[a].c)) a++;
+      while (b >= a && /\s/.test(seg[b].c)) b--;
+      if (a > b) continue;
+      const qa = seg[a].quad, qb = seg[b].quad;
+      quads.push(pageQuadToUser(info, [qa[0], qa[1], qb[2], qb[3], qa[4], qa[5], qb[6], qb[7]]));
+      texts.push(seg.slice(a, b + 1).map((c) => c.c).join(''));
     }
-    return { id: newId(), kind: 'text', page, quads, text: lines.join(' ') };
+    if (!quads.length) return null;
+    return { id: newId(), kind: 'text', page, quads, text: texts.join(' ') };
   }
 
   /** Page-space quads of a mark, for overlap tests and drawing. */
@@ -340,35 +397,22 @@ export class App {
     // loaded (renderPage prefetches them); if not, the drag keeps the pointer positions and
     // resolves them when the words arrive, so no movement and no release is lost.
     let drag: Drag | null = null;
-    const hit = (words: Word[], x: number, y: number): number => {
-      let best = -1, bestD = 14 / this.cssScale() + 6;
-      words.forEach((w, i) => {
-        const b = quadBBox(w.quad);
-        const dx = x < b.x0 ? b.x0 - x : x > b.x1 ? x - b.x1 : 0;
-        const dy = y < b.y0 ? b.y0 - y : y > b.y1 ? y - b.y1 : 0;
-        const d = Math.hypot(dx, dy * 1.5);
-        if (d < bestD) { bestD = d; best = i; }
-      });
-      return best;
-    };
     const resolve = (d: TextDrag) => {
-      if (!d.words) return;
-      if (d.anchor < 0) d.anchor = hit(d.words, d.down[0], d.down[1]);
-      const i = hit(d.words, d.at[0], d.at[1]);
-      if (i >= 0) d.current = i;
-      else if (d.current < 0) d.current = d.anchor;
+      if (!d.chars) return;
+      if (d.anchor < 0) d.anchor = this.hitChar(d.chars, d.down[0], d.down[1], true);
+      if (d.anchor >= 0) d.current = this.hitChar(d.chars, d.at[0], d.at[1], false);
     };
     const finish = (d: Drag) => {
       if (!this.doc || d.page !== this.page) return;
       if (d.kind === 'text') {
         resolve(d);
-        if (!d.words || d.anchor < 0) {
+        if (!d.chars || d.anchor < 0) {
           if (d.markId) this.selectMark(d.markId);
           this.drawOverlay(null);
           return;
         }
         const [a, b] = [Math.min(d.anchor, d.current), Math.max(d.anchor, d.current)];
-        const m = this.markFromWords(d.page, d.words.slice(a, b + 1));
+        const m = this.markFromChars(d.page, d.chars.slice(a, b + 1));
         if (m) this.addTextMark(m);
       } else {
         const k = this.cssScale();
@@ -393,13 +437,13 @@ export class App {
         this.drawOverlay(drag);
         return;
       }
-      const d: TextDrag = { kind: 'text', page: this.page, down: [x, y], at: [x, y], words: this.words.get(this.page) ?? null, anchor: -1, current: -1, ended: false, markId };
+      const d: TextDrag = { kind: 'text', page: this.page, down: [x, y], at: [x, y], chars: this.chars.get(this.page) ?? null, anchor: -1, current: -1, ended: false, markId };
       drag = d;
-      if (!d.words) {
+      if (!d.chars) {
         const t0 = performance.now();
-        void this.pageWords(d.page).then((w) => {
-          d.words = w;
-          log('words-late', { page: d.page, ms: Math.round(performance.now() - t0) });
+        void this.pageChars(d.page).then((c) => {
+          d.chars = c;
+          log('chars-late', { page: d.page, ms: Math.round(performance.now() - t0) });
           if (d.ended) finish(d);
           else if (drag === d) { resolve(d); this.drawOverlay(d); }
         });
@@ -417,7 +461,7 @@ export class App {
       const d = drag;
       drag = null;
       if (!d) return;
-      if (d.kind === 'text' && !d.words) { d.ended = true; return; } // finished when the words arrive
+      if (d.kind === 'text' && !d.chars) { d.ended = true; return; } // finished when the characters arrive
       finish(d);
     });
     this.pageEl.addEventListener('pointercancel', () => { drag = null; this.drawOverlay(null); });
@@ -438,7 +482,7 @@ export class App {
     this.marks.push(m);
     this.selected = m.id;
     this.findStatus = '';
-    log('mark', { kind: 'text', page: m.page, words: m.text.split(/\s+/).filter(Boolean).length, replaced: gone.size });
+    log('mark', { kind: 'text', page: m.page, chars: m.text.length, lines: m.quads.length, replaced: gone.size });
   }
 
   private wireDrop(): void {
@@ -513,7 +557,7 @@ export class App {
         else log('step', { step: ev.step, state: ev.state, ms: Math.round(performance.now() - (stepStart.get(ev.step) ?? t0)) });
         this.steps.set(ev.step, ev.state);
         this.renderPanel();
-      });
+      }, (what, ms) => log('timing', { what, ms }));
       log('gate', { passed: r.gate.passed, ms: Math.round(performance.now() - t0), outBytes: r.output.length, failed: r.gate.checks.filter((c) => !c.passed).map((c) => c.id).join(' ') });
       for (const c of r.gate.checks) {
         if (c.passed) continue;
@@ -543,12 +587,7 @@ export class App {
   private async logLayout(gate: GateResult): Promise<void> {
     const regions = gate.checks.flatMap((c) => c.details).filter((d) => d.region && d.page !== undefined).slice(0, 20);
     for (const page of new Set(regions.map((d) => d.page!))) {
-      const words = await this.pageWords(page);
-      const lines = new Map<number, PdfRect>();
-      for (const w of words) {
-        const b = quadBBox(w.quad), l = lines.get(w.line);
-        lines.set(w.line, l ? { x0: Math.min(l.x0, b.x0), y0: Math.min(l.y0, b.y0), x1: Math.max(l.x1, b.x1), y1: Math.max(l.y1, b.y1) } : b);
-      }
+      const lines = new Map<number, PdfRect>(this.textLines(await this.pageChars(page)).map((l, i) => [i, l]));
       const near = (r: PdfRect, l: PdfRect) => l.x0 - 40 < r.x1 && l.x1 + 40 > r.x0 && l.y0 - 30 < r.y1 && l.y1 + 30 > r.y0;
       const pr = regions.filter((d) => d.page === page).map((d) => d.region!);
       const nearLines = [...lines.values()].filter((l) => pr.some((r) => near(r, l)));
@@ -684,7 +723,7 @@ export class App {
     this.renderCanvas.width = r.width;
     this.renderCanvas.height = r.height;
     this.renderCanvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(r.rgba), r.width, r.height), 0, 0);
-    void this.pageWords(this.page); // ready before the first drag on this page
+    void this.pageChars(this.page); // ready before the first drag on this page
   }
 
   private drawOverlay(drag: Drag | null): void {
@@ -706,9 +745,11 @@ export class App {
       }
       this.overlay.append(g);
     }
-    if (drag?.kind === 'text' && drag.words && drag.anchor >= 0) {
+    if (drag?.kind === 'text' && drag.chars && drag.anchor >= 0) {
       const [a, b] = [Math.min(drag.anchor, drag.current), Math.max(drag.anchor, drag.current)];
-      for (const w of drag.words.slice(a, b + 1)) this.overlay.append(s('polygon', { class: 'sel-preview', points: pts(w.quad) }));
+      const preview = this.markFromChars(drag.page, drag.chars.slice(a, b + 1));
+      const t = this.doc.pages[drag.page].transform;
+      for (const q of preview?.quads ?? []) this.overlay.append(s('polygon', { class: 'sel-preview', points: pts(transformQuad(t, q)) }));
     } else if (drag?.kind === 'box') {
       const r = normRect(drag);
       this.overlay.append(s('rect', { class: 'box-preview', x: r.x0, y: r.y0, width: r.x1 - r.x0, height: r.y1 - r.y0, 'stroke-width': 1.5 / k, 'stroke-dasharray': `${5 / k} ${4 / k}` }));

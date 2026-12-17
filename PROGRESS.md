@@ -32,7 +32,8 @@ log, record problems and how they were solved, and rewrite **Next steps**.
    the copy, checks and swap:
    install, note any Gatekeeper prompt (B7), and on the next update note any prompt
    (ad-hoc signing, B3.1).
-2. **Owner:** use the new build on real PDFs, then send the log
+2. **Owner:** update, retry the PDF that failed and check the highlight; use it on
+   other real PDFs, then send the log
    (`bash /Users/Shared/Lethe-send-logs.sh --clear`); on pygolab read it with
    `npm run logs`. Next fixes: speed and the over-removal failure, from the log.
 3. **Owner, B6.4 smoke test:** in the built app, redact `01-plain.pdf` and
@@ -292,3 +293,32 @@ Problems and how they were solved:
   scrubs quoted text to `"<n chars>"`.
 
 Waiting for logs from real use: slowness and the over-removal failure (check E).
+
+### 9. Feedback round 2: first log; TJ shift; highlight; first-run delay (2026-12-17)
+
+Step by step:
+
+1. Read the first log (`npm run logs`): every NOT SAVED was check E on one line: the
+   text right after a mark moved.
+2. Reproduced with synthetic PDFs: MuPDF's `applyRedactions` mis-sizes the gap it leaves
+   in `TJ` arrays (short by the last glyph's width; squared `Tz`). Plain `Tj` is fine.
+3. Workaround `src/pdf/tj.ts`: rewrite every `TJ` on marked pages (and their forms) as
+   one `Tj` per character before removing text. Fixtures 31–33, negative tests, unit tests.
+4. Highlight: character-level selection that follows the nearest line; e2e test checks
+   the highlight edge is within a character of the pointer, follows past the line end and
+   spans lines.
+5. First-run delay: verifier text cached, warmed after opening, engines in parallel; new
+   `timing`/`warm` log events.
+
+Problems and how they were solved:
+
+- **First workaround (split TJ strings into per-character elements) fixed plain kerning
+  but not `Tz`:** MuPDF's second bug scales the gap by Tz². Switched to one `Tj` per
+  character, which MuPDF handles in every case tried.
+- **A negative test broke** ("image pixels not blanked" started passing): resolving an
+  image XObject while walking resources changed MuPDF's later image redaction. The walk
+  no longer resolves; recorded in NOTES.
+- **Fixture threshold:** `tests/global-setup.ts` regenerates fixtures when fewer than 33
+  exist.
+
+Tests: 119 unit/integration, 22 e2e (11 per engine), 4 Rust.

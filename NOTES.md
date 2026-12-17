@@ -232,3 +232,47 @@ From the main account's first use (`/Users/Shared/Lethe-Feedback.md`):
   every page twice at 2×, including pages without marks; the three engines load one
   after another; workers restart on every open) and over-removal of neighbouring text
   (the screenshot's check E failure).
+
+## Feedback round 2: first log (2026-12-17)
+
+The first log from the main account (`/Users/Shared/Lethe-logs/20261217-212242-lethe.log`,
+one 1-page A4 document, three runs, all NOT SAVED by check E) showed every failure on the
+line of one mark: the 20 characters right after the mark (x 403–535, mark ending at 401)
+"removed", plus five glyph-sized pixel changes along the same line.
+
+**Cause: two MuPDF 1.28.6 redaction bugs ("TJ shift").** Reproduced with synthetic PDFs
+and MuPDF alone. When glyphs are removed from inside a `TJ` array, MuPDF writes a spacing
+number in their place that is wrong: (1) short by the width of the last removed glyph
+when more glyphs follow in the same string (e.g. −5725 instead of −6225 after removing
+"John Q Public"), and (2) multiplied by the square of the horizontal scaling (`Tz`)
+(0.81× at 90 %). The rest of the line moves left, so check E sees it as removed and
+changed. `Tj` text, and marks covering whole `TJ` elements without `Tz`, are correct.
+Most PDF producers write kerned text as `TJ`, which is why this hit real documents.
+mupdf 1.28.6 is the newest release.
+
+**Workaround** (`src/pdf/tj.ts`, called from `applyRegions` on each marked page before
+text removal): every `TJ` in the page content and the form XObjects it uses is rewritten
+as one `Tj` per character code, with each spacing number as its own `[n] TJ`. Renders
+identically; MuPDF removes `Tj` glyphs correctly, including with `Tc`, `Tw`, `Tz` and
+following `T*` lines (checked). Code length per font: 1 byte for simple fonts, 2 for
+`Identity-H/V` Type0 fonts; other CMaps are left alone (the gate still checks them).
+Fixtures 31 (kerned TJ), 32 (TJ + `Tz`/`Tc`/`Tw`), 33 (two-byte font in TJ), in both
+modes; negative tests show 31 and 32 fail check E without the workaround.
+
+**MuPDF side effect found on the way:** calling `resolve()` on an image XObject
+reference while walking the page's resources changed the result of the later image
+redaction (the negative test "image pixels not blanked" stopped failing). The walk now
+reads through the reference (`ref.get('Subtype')`) and never resolves images.
+
+**Highlight still not following the cursor** (owner, same day): the round-1 fix tracked
+the drag from the first movement, but the selection still snapped to whole words and
+only moved while the pointer was over a word. The text tool now selects characters
+(`MupdfEngine.charsOn`), picks the nearest text line (vertical distance first) and the
+character under the pointer, or the line's first/last character beyond its ends. The
+preview is drawn as the mark will be. A mark is the selected characters with spaces
+trimmed, one quad per line.
+
+**First-run delay:** the first Redact & verify took 2.3 s but its steps only 0.2 s; the
+rest was building the "before" counts, where pdf.js and PDFium extract the working copy's
+text (pdf.js starts cold). Their page texts are now cached per document, warmed in the
+background right after opening, and the three engines are asked in parallel.

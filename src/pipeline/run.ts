@@ -20,10 +20,13 @@ export async function openDocument(engines: Engines, original: Uint8Array, passw
 
 /** §6.2 + §7.1 "before": search list with every engine's count on the working copy. */
 export async function buildSearchList(engines: Engines, marks: Mark[], key = 'working'): Promise<SearchListEntry[]> {
-  const list = await engines.mupdf.searchList(key, marks);
+  // The three engines run in their own workers: ask them in parallel.
+  const [list, pj, pf] = await Promise.all([
+    engines.mupdf.searchList(key, marks),
+    engines.pdfjs.pageTexts(key).catch(() => null),
+    engines.pdfium.pageTexts(key).catch(() => null),
+  ]);
   if (!list.length) return list;
-  const pj = await engines.pdfjs.pageTexts(key).catch(() => null);
-  const pf = await engines.pdfium.pageTexts(key).catch(() => null);
   for (const e of list) {
     e.before.pdfjs = pj ? countInTexts(pj, e.needle) : 0;
     e.before.pdfium = pf ? countInTexts(pf, e.needle) : 0;
@@ -43,9 +46,11 @@ export type RunOptions = {
 
 export type RunResult = { output: Uint8Array; gate: GateResult; searchList: SearchListEntry[] };
 
-export async function redactAndVerify(engines: Engines, marks: Mark[], opts: RunOptions, onStep: OnStep = () => {}): Promise<RunResult> {
+export async function redactAndVerify(engines: Engines, marks: Mark[], opts: RunOptions, onStep: OnStep = () => {}, onTiming?: (what: string, ms: number) => void): Promise<RunResult> {
   const maximum = opts.mode === 'maximum';
+  const t0 = Date.now();
   const searchList = await buildSearchList(engines, marks, opts.beforeKey ?? 'working');
+  onTiming?.('search-list', Date.now() - t0);
   const regions = await engines.mupdf.regions(marks);
 
   onStep({ step: 'redact', state: 'active' });
@@ -61,8 +66,7 @@ export async function redactAndVerify(engines: Engines, marks: Mark[], opts: Run
     onStep({ step: 'rasterise', state: 'done' });
   }
   // Each engine gets its own copy of the output bytes (§7.1).
-  await engines.pdfjs.load('output', output.slice());
-  await engines.pdfium.load('output', output.slice());
+  await Promise.all([engines.pdfjs.load('output', output.slice()), engines.pdfium.load('output', output.slice())]);
 
   const gate = await runGate(engines, { marks, searchList, regions, mode: opts.mode, dpi: opts.dpi }, onStep);
   return { output, gate, searchList };

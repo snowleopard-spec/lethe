@@ -8,13 +8,25 @@ export type PdfjsOptions = { cMapUrl: string; standardFontDataUrl: string; worke
 
 export class PdfjsEngine {
   private docs = new Map<string, Uint8Array>();
+  /** Page texts per document key, so the gate's "before" counts don't re-extract (cleared on load). */
+  private texts = new Map<string, Promise<string[]>>();
   constructor(private lib: Lib, private opts: PdfjsOptions) {}
 
-  load(key: string, bytes: Uint8Array): void { this.docs.set(key, bytes); }
-  unload(key: string): void { this.docs.delete(key); }
-  clear(): void { this.docs.clear(); }
+  load(key: string, bytes: Uint8Array): void { this.docs.set(key, bytes); this.texts.delete(key); }
+  unload(key: string): void { this.docs.delete(key); this.texts.delete(key); }
+  clear(): void { this.docs.clear(); this.texts.clear(); }
 
-  async pageTexts(key: string): Promise<string[]> {
+  pageTexts(key: string): Promise<string[]> {
+    let t = this.texts.get(key);
+    if (!t) {
+      t = this.extractTexts(key);
+      t.catch(() => this.texts.delete(key));
+      this.texts.set(key, t);
+    }
+    return t;
+  }
+
+  private async extractTexts(key: string): Promise<string[]> {
     const bytes = this.docs.get(key);
     if (!bytes) throw new Error(`no document "${key}"`);
     const task = this.lib.getDocument({

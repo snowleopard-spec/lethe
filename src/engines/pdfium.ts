@@ -8,11 +8,13 @@ import { quadBBox } from '../model/geometry';
 
 export class PdfiumEngine {
   private docs = new Map<string, Uint8Array>();
+  /** Page texts per document key, so the gate's "before" counts don't re-extract (cleared on load). */
+  private texts = new Map<string, Promise<string[]>>();
   constructor(private lib: PDFiumLibrary) {}
 
-  load(key: string, bytes: Uint8Array): void { this.docs.set(key, bytes); }
-  unload(key: string): void { this.docs.delete(key); }
-  clear(): void { this.docs.clear(); }
+  load(key: string, bytes: Uint8Array): void { this.docs.set(key, bytes); this.texts.delete(key); }
+  unload(key: string): void { this.docs.delete(key); this.texts.delete(key); }
+  clear(): void { this.docs.clear(); this.texts.clear(); }
 
   private async open(key: string) {
     const bytes = this.docs.get(key);
@@ -20,7 +22,17 @@ export class PdfiumEngine {
     return this.lib.loadDocument(bytes.slice());
   }
 
-  async pageTexts(key: string): Promise<string[]> {
+  pageTexts(key: string): Promise<string[]> {
+    let t = this.texts.get(key);
+    if (!t) {
+      t = this.extractTexts(key);
+      t.catch(() => this.texts.delete(key));
+      this.texts.set(key, t);
+    }
+    return t;
+  }
+
+  private async extractTexts(key: string): Promise<string[]> {
     const d = await this.open(key);
     try {
       const out: string[] = [];

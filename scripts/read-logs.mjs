@@ -46,13 +46,13 @@ for (const [id, ev] of sessions) {
   const start = ev.find((e) => e.ev === 'start');
   console.log(`== session ${id}  ${ev[0].t}  ${start ? `version ${start.version}` : ''}`);
   for (const e of ev.filter((x) => x.ev === 'opened')) console.log(`  opened: ${e.pages} pages, ${(e.bytes / 1e6).toFixed(1)} MB, ${e.ms} ms (encrypted=${e.encrypted} signed=${e.signed})`);
-  for (const e of ev.filter((x) => ['workers-start', 'open', 'open-failed', 'apply-error', 'error'].includes(x.ev))) {
+  for (const e of ev.filter((x) => ['workers-start', 'open', 'warm', 'open-failed', 'apply-error', 'error'].includes(x.ev))) {
     console.log(`  ${e.ev}: ${e.ms ?? ''}${e.ms !== undefined ? ' ms' : ''} ${e.error ?? e.message ?? ''}`.trimEnd());
   }
   console.log(`  render: ${stats(ev.filter((x) => x.ev === 'render').map((x) => x.ms))}`);
-  console.log(`  words:  ${stats(ev.filter((x) => x.ev === 'words').map((x) => x.ms))}`);
-  const late = ev.filter((x) => x.ev === 'words-late');
-  if (late.length) console.log(`  words arrived after a drag started: ${late.length}×`);
+  console.log(`  chars:  ${stats(ev.filter((x) => x.ev === 'chars' || x.ev === 'words').map((x) => x.ms))}`);
+  const late = ev.filter((x) => x.ev === 'chars-late' || x.ev === 'words-late');
+  if (late.length) console.log(`  page text arrived after a drag started: ${late.length}×`);
   const finds = ev.filter((x) => x.ev === 'find');
   if (finds.length) console.log(`  find:   ${stats(finds.map((x) => x.ms))}`);
   for (const a of ev.filter((x) => x.ev === 'apply')) {
@@ -61,6 +61,8 @@ for (const [id, ev] of sessions) {
     const g = after.find((x) => x.ev === 'gate' || x.ev === 'apply-error');
     const steps = after.slice(0, g ? after.indexOf(g) : undefined).filter((x) => x.ev === 'step');
     console.log(`  apply (${a.mode}${a.dpi ? ` ${a.dpi} dpi` : ''}, ${a.pages} pages, ${a.text} text + ${a.area} box marks):`);
+    const sl = after.slice(0, g ? after.indexOf(g) : undefined).find((x) => x.ev === 'timing' && x.what === 'search-list');
+    if (sl) console.log(`    before counts (search list): ${sl.ms} ms`);
     console.log(`    steps: ${steps.map((s) => `${s.step}${s.state === 'failed' ? '✗' : ''} ${s.ms}`).join(' · ')} ms`);
     if (g?.ev === 'gate') console.log(`    gate: ${g.passed ? 'PASSED' : `FAILED (${g.failed})`} in ${g.ms} ms`);
     if (g?.ev === 'apply-error') console.log(`    error: ${g.error}`);

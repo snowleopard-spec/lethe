@@ -320,6 +320,32 @@ def('30-devicen-process.pdf', () => save(mdoc([{
   content: ['q /CS1 cs 1 scn 60 540 200 40 re f Q', body()].join('\n'),
 }]), 'garbage=4,compress'));
 
+// MuPDF TJ-shift bugs (NOTES.md): the secret sits inside a kerned TJ string with more
+// text after it on the same line, as Word and most layout programs write text.
+const tjLine = (x, y, ops = '') => `BT /F1 12 Tf ${ops} ${x} ${y} Td [(Account holder: ${SECRET} \\(confi) -15 (dential\\) and the rest of this line ) -30 (must not move.)] TJ ET`;
+def('31-tj-kerning.pdf', () => save(mdoc([{
+  content: [line(72, 720, 'Kerned text in a TJ array.'), tjLine(72, 690), line(72, 660, 'Another ordinary line after the secret.')].join('\n'),
+}]), 'garbage=4,compress'));
+
+def('32-tj-scaled.pdf', () => save(mdoc([{
+  content: [line(72, 720, 'Kerned text with horizontal scaling and spacing.'), tjLine(72, 690, '88 Tz 0.3 Tc 1.5 Tw'), line(72, 660, 'Another ordinary line after the secret.')].join('\n'),
+}]), 'garbage=4,compress'));
+
+def('33-tj-cid.pdf', () => {
+  const font = new mupdf.Font('LiberationSans', TTF);
+  const hex = (s) => '<' + [...s].map((c) => font.encodeCharacter(c).toString(16).padStart(4, '0')).join('') + '>';
+  return save(mdoc([{
+    fonts: ({ doc }) => ({ F2: doc.addFont(font) }),
+    // A two-byte (Identity-H) font in a TJ array: the word MIDDLE is marked and the rest
+    // of the line must not move.
+    content: [
+      line(72, 720, 'Two-byte font in a TJ array.'),
+      `BT /F2 12 Tf 72 690 Td [${hex('Left part ')} -20 ${hex('MIDDLE')} ${hex(' right part that must not move.')}] TJ ET`,
+      line(72, 660, 'Another ordinary line after it.'),
+    ].join('\n'),
+  }]), 'garbage=4,compress');
+});
+
 for (const [file, build] of Object.entries(fixtures)) {
   write(file, await build());
 }

@@ -49,7 +49,17 @@ const CASES: Case[] = [
   { file: '28-indirect-widths.pdf', marks: [{ find: SECRET }] },
   { file: '29-cid-font.pdf', marks: [{ find: SECRET }] },
   { file: '30-devicen-process.pdf', marks: [{ find: SECRET }] },
+  { file: '31-tj-kerning.pdf', marks: [{ find: SECRET }] },
+  { file: '32-tj-scaled.pdf', marks: [{ find: SECRET }] },
+  { file: '33-tj-cid.pdf', marks: [{ find: 'MIDDLE' }], extra: (out) => { const t = textIn(out); expect(t).not.toContain('MIDDLE'); expect(t).toContain('right part that must not move'); } },
 ];
+
+export function textIn(bytes: Uint8Array): string {
+  const d = new mupdf.PDFDocument(bytes.slice());
+  let s = '';
+  for (let i = 0; i < d.countPages(); i++) s += d.loadPage(i).toStructuredText('').asText();
+  return s;
+}
 
 export function curvesInFile(bytes: Uint8Array): number {
   const d = new mupdf.PDFDocument(bytes.slice());

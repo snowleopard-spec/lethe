@@ -202,6 +202,29 @@ test('a text drag right after opening shows a live highlight and makes a mark', 
   await expect(page.locator('.mark-row')).toHaveCount(1);
 });
 
+test('the highlight follows the pointer: to the character, past the line end, and down to the next line', async ({ page }) => {
+  await open(page, '01-plain.pdf');
+  await page.waitForSelector('.page canvas.render');
+  await page.waitForTimeout(300); // characters prefetched
+  const b = (await page.locator('.page').boundingBox())!;
+  const at = (fx: number, fy: number) => [b.x + b.width * fx, b.y + b.height * fy] as const;
+  const right = async () => Math.max(...(await page.locator('.sel-preview').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().right))));
+  await page.mouse.move(...at(0.125, LINE.ordinary));
+  await page.mouse.down();
+  for (const fx of [0.2, 0.26, 0.31]) {
+    await page.mouse.move(...at(fx, LINE.ordinary), { steps: 3 });
+    expect(Math.abs((await right()) - at(fx, 0)[0]), `edge at ${fx}`).toBeLessThan(10); // within a character
+  }
+  await page.mouse.move(...at(0.8, LINE.ordinary), { steps: 3 }); // beyond the end of the line
+  const lineEnd = await right();
+  expect(lineEnd).toBeGreaterThan(at(0.4, 0)[0]);
+  expect(lineEnd).toBeLessThan(at(0.6, 0)[0]);
+  await page.mouse.move(...at(0.2, LINE.secret + 0.004), { steps: 3 }); // down onto the next line
+  await expect(page.locator('.sel-preview')).toHaveCount(2);
+  await page.mouse.up();
+  await expect(page.locator('.mark-row')).toHaveCount(1);
+});
+
 test('after Back to editing, new text can be marked and re-selecting replaces a mark', async ({ page }) => {
   await open(page, '01-plain.pdf');
   await page.waitForSelector('.page canvas.render');
@@ -254,7 +277,7 @@ test('the diagnostic log has timings and gate details but no document text or fi
   const lines: string[] = await page.evaluate(() => (window as unknown as { __lines: string[] }).__lines);
   const all = lines.join('\n');
   const events = new Set(lines.map((l) => JSON.parse(l).ev));
-  for (const ev of ['start', 'workers-start', 'open', 'opened', 'render', 'words', 'find', 'apply', 'mark-geometry', 'step', 'gate', 'gate-detail', 'download']) expect(events, ev).toContain(ev);
+  for (const ev of ['start', 'workers-start', 'open', 'opened', 'render', 'chars', 'find', 'apply', 'mark-geometry', 'step', 'gate', 'gate-detail', 'download']) expect(events, ev).toContain(ev);
   expect(all).not.toContain(SECRET);
   expect(all).not.toContain('SECRET');
   expect(all).not.toMatch(/01-plain|24-vector|\.pdf/);

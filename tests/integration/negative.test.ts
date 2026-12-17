@@ -40,6 +40,18 @@ describe('negative tests: the gate must fail', () => {
     expect(check(r.gate, 'A').passed).toBe(false);
   });
 
+  // Proves the TJ workaround is what makes 31/32 pass: without it MuPDF moves the rest of
+  // the line, and check E catches it (as in the owner's first feedback, 2026-12-17).
+  for (const file of ['31-tj-kerning.pdf', '32-tj-scaled.pdf']) {
+    it(`${file} without the TJ workaround → E (text after the mark moved)`, async () => {
+      const s = await openSession(file);
+      const r = await run(s, await marksFrom(s, [{ find: SECRET }]), { faults: { skipTjSplit: true } });
+      expect(r.gate.passed).toBe(false);
+      expect(check(r.gate, 'E').passed).toBe(false);
+      expect(check(r.gate, 'E').details.some((x) => x.message.includes('unmarked text was removed'))).toBe(true);
+    });
+  }
+
   it('metadata left in place → C', async () => {
     const s = await openSession('14-metadata.pdf');
     const r = await run(s, await marksFrom(s, [{ find: SECRET }]), { faults: { skipStrip: true } });

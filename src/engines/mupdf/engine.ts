@@ -92,6 +92,11 @@ export class MupdfEngine {
   }
 
   /** Words in page space. */
+  /** Every character on a page (spaces included), in reading order, page space. For the text tool. */
+  charsOn(key: string, page: number): Char[] {
+    return this.chars(key, page);
+  }
+
   words(key: string, page: number): Word[] {
     return charsToWords(this.chars(key, page));
   }

@@ -1,8 +1,9 @@
 // §6.3–6.6: apply redactions, strip, prune, save; rasterise for Maximum mode.
 
 import { mupdf, openPdf, save, allObjects, nameOf, pageInfo, randomId } from './util';
-import { readPageContents, contentStreamObjects } from './flatten';
-import { parseContent, resourceUse, emptyUse, type ResourceUse } from '../../pdf/content';
+import { readPageContents, writePageContents, contentStreamObjects } from './flatten';
+import { parseContent, serialize, resourceUse, emptyUse, type ResourceUse } from '../../pdf/content';
+import { splitTJ } from '../../pdf/tj';
 import { stripJpegMetadata, isDctOnly } from '../../pdf/jpeg';
 import type { Mark, PdfQuad } from '../../model/types';
 import { quadBBox } from '../../model/geometry';
@@ -26,9 +27,58 @@ function byPage(regions: MarkRegion[]): Map<number, MarkRegion[]> {
   return m;
 }
 
+/** Code length in bytes for a font resource, or null when it isn't fixed (non-Identity CMaps). */
+function codeLengthIn(resources: mupdf.PDFObject): (font: string) => 1 | 2 | null {
+  return (name) => {
+    const fonts = resources.isDictionary() ? resources.get('Font') : null;
+    const f = fonts && fonts.isDictionary() ? fonts.get(name) : null;
+    if (!f || !f.isDictionary()) return null;
+    if (nameOf(f.get('Subtype')) !== 'Type0') return 1;
+    const enc = nameOf(f.get('Encoding'));
+    return enc === 'Identity-H' || enc === 'Identity-V' ? 2 : null;
+  };
+}
+
+/**
+ * MuPDF TJ-shift workaround (src/pdf/tj.ts): split TJ strings into one element per
+ * character code in the page's content and in the form XObjects it uses, before text is
+ * removed. Rendering is unchanged. Returns the number of TJ operators split.
+ */
+export function splitPageTextRuns(doc: mupdf.PDFDocument, page: mupdf.PDFPage): number {
+  const pageObj = page.getObject();
+  const resources = pageObj.getInheritable('Resources');
+  let changed = 0;
+  try {
+    const r = splitTJ(parseContent(readPageContents(pageObj)), codeLengthIn(resources));
+    if (r.changed) { writePageContents(doc, pageObj, serialize(r.ops)); changed += r.changed; }
+  } catch { /* unparseable content: leave it; the gate still checks the result */ }
+  const seen = new Set<number>();
+  const visit = (res: mupdf.PDFObject, depth: number) => {
+    const xo = res.isDictionary() ? res.get('XObject') : null;
+    if (!xo || !xo.isDictionary() || depth > 8) return;
+    xo.forEach((ref: mupdf.PDFObject) => {
+      if (!ref.isIndirect() || seen.has(ref.asIndirect())) return;
+      seen.add(ref.asIndirect());
+      // Read through the reference; resolve() on an image here changed MuPDF's later image redaction.
+      if (nameOf(ref.get('Subtype')) !== 'Form' || !ref.isStream()) return;
+      const o = ref;
+      const own = o.get('Resources');
+      const formRes = own.isDictionary() ? own : res;
+      try {
+        const r = splitTJ(parseContent(o.readStream().asUint8Array()), codeLengthIn(formRes));
+        if (r.changed) { ref.writeStream(serialize(r.ops)); changed += r.changed; }
+      } catch { /* leave it */ }
+      visit(formRes, depth + 1);
+    });
+  };
+  visit(resources, 0);
+  return changed;
+}
+
 export function applyRegions(doc: mupdf.PDFDocument, regions: MarkRegion[], faults: RedactFaults = {}): void {
   for (const [p, list] of byPage(regions)) {
     const page = doc.loadPage(p);
+    if (!faults.skipTjSplit) splitPageTextRuns(doc, page);
     // Pass 1: remove text under the removal geometry. No boxes, nothing else.
     if (!faults.skipTextRemoval) {
       for (const r of list) addRedact(page, r.removal);
@@ -161,6 +211,8 @@ export type RedactFaults = {
   skipTextRemoval?: boolean;
   skipImageBlanking?: boolean;
   skipStrip?: boolean;
+  /** Negative test: skip the MuPDF TJ-shift workaround. */
+  skipTjSplit?: boolean;
 };
 
 /** §6.3: apply the mark regions. Returns a saved (not yet cleaned) document. */
