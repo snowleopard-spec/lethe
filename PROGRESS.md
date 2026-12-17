@@ -10,15 +10,17 @@ log, record problems and how they were solved, and rewrite **Next steps**.
 
 ---
 
-## Current state (2026-12-17, evening)
+## Current state (2026-12-17, late evening)
 
 - **Lethe v1 (browser app, `SPEC.md`): complete.** `serve.py` is now only the e2e test
   server.
 - **Spec B (standalone `Lethe.app`): built, installed on the main account, in feedback
   rounds.** Published to `/Users/Shared/Lethe.app` with `Lethe-SETUP.md`,
   `Lethe-install.sh` and `Lethe-send-logs.sh` beside it.
-- **Latest published build:** `0.2.0+b6aba1a` (2026-12-17), CDHash
-  `99cd126466c5871c8889e9844e2b7a3cce9a87f5`. Contains feedback rounds 1–4 (round 4:
+- **Latest published build:** `0.2.0+5a1243b` (2026-12-17), CDHash
+  `4885278a786c599b28d4f96517bb681d521543b9`. Out-of-memory fix for very large PDFs
+  (log §12: the owner's 184 MB file; 193 MB verified twice in a row; ~386 MB still too big,
+  now with a clear "split the file" message). Also contains feedback rounds 1–4 (round 4:
   marks listed without their text):
   character-level highlight (now visible), fixed sidebar, automatic diagnostic log, the
   MuPDF TJ-shift workaround, PDFium per-axis scale in B1, editing straight from a result,
@@ -29,16 +31,17 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   editing" ✔ removed, editing continues from a result; NOT SAVED ✔ two causes fixed
   (round 2: MuPDF TJ shift, check E; round 3: PDFium page-size flooring, check B1);
   logging ✔; slowness: first-run delay fixed, waiting for logs from larger documents.
-- **Logs received:** 2 in `/Users/Shared/Lethe-logs/` (read with
+- **Logs received:** 4 in `/Users/Shared/Lethe-logs/` (read with
   `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
 - **Tests:** 121 unit/integration (Vitest, 34 fixtures), 4 Rust, 26 e2e (13 Chromium +
   13 WebKit), the network probe (7 checks + control).
-- **Git:** `main` pushed to `snowleopard-spec/lethe`, last commit: this progress update after `b6aba1a`.
+- **Git:** `main` pushed to `snowleopard-spec/lethe`, last commit: this progress update after `5a1243b`.
 
 ## Next steps
 
 1. **Owner, on the main account:** update with `bash /Users/Shared/Lethe-install.sh`;
-   retry the PDF that failed (round 3 build), check the coral highlight follows the
+   retry the 184 MB PDF that ran out of memory (redact it twice in a row), retry the PDF
+   that failed (round 3 build), check the coral highlight follows the
    pointer and that marking after a result just continues; use it on larger real PDFs; then send the log (`bash /Users/Shared/Lethe-send-logs.sh --clear`, see
    SETUP.md) and say which session was slow or failed.
 2. **pygolab, from that log:** confirm the TJ fix on the real document; find where time
@@ -366,7 +369,7 @@ passed alone and on a full rerun (26/26). Watch for it.
 
 Tests: 121 unit/integration, 26 e2e (13 per engine), 4 Rust.
 
-### 12. Out of memory on a 184 MB PDF (2026-12-17, in progress)
+### 12. Out of memory on a 184 MB PDF (2026-12-17), commit `5a1243b`
 
 The owner's logs of 22:43 and 22:56 show a 184 MB, 17-page PDF stopping with MuPDF
 "malloc … failed". MuPDF runs in WebAssembly with a 2 GB heap that never shrinks.
@@ -403,3 +406,16 @@ Step by step:
     26/26 (13 Chromium + 13 WebKit), `cargo test` 4/4. The throwaway stress tests and the
     two big fixtures were moved to `.scratch/` (gitignored); regenerate a fixture with
     `node .scratch/big.mjs <out.pdf> [pages]` (17 pages ≈ 193 MB). Nothing large committed.
+11. Committed `5a1243b`; `npm run publish-local` published `0.2.0+5a1243b`, CDHash
+    `4885278a786c599b28d4f96517bb681d521543b9`.
+
+Problems and how they were solved:
+
+- **Session closed mid-work.** The fix was uncommitted and not logged; recovered from the
+  working tree and the scratch results, and this log is now written step by step as work
+  goes, not at the end.
+- **Throwaway tests wrote to the old session's scratchpad path.** Repointed them before
+  re-running; they now live in `.scratch/tests/`.
+- **~386 MB is beyond the 2 GB heap** even on a fresh worker (the apply step needs several
+  whole-file copies). Not fixed; it fails with a clear message instead. If real files
+  that large turn up, the next lever is applying redactions page range by page range.
