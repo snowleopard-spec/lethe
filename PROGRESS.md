@@ -17,10 +17,11 @@ log, record problems and how they were solved, and rewrite **Next steps**.
 - **Spec B (standalone `Lethe.app`): built, installed on the main account, in feedback
   rounds.** Published to `/Users/Shared/Lethe.app` with `Lethe-SETUP.md`,
   `Lethe-install.sh` and `Lethe-send-logs.sh` beside it.
-- **Latest published build:** `0.2.0+6503482` (2026-12-17), CDHash
-  `1b374de323ada5449647aa9a49395e9cc13c23af`. Contains feedback rounds 1 and 2: live
-  character-level highlight, fixed sidebar, automatic diagnostic log, the MuPDF TJ-shift
-  workaround (the cause of the owner's NOT SAVED failures), warmed verifier engines.
+- **Latest published build:** `0.2.0+aa0c7ce` (2026-12-17), CDHash
+  `d9224c05bb60c73a264dc3e03744912ac1c65732`. Contains feedback rounds 1–3:
+  character-level highlight (now visible), fixed sidebar, automatic diagnostic log, the
+  MuPDF TJ-shift workaround, PDFium per-axis scale in B1, editing straight from a result,
+  warmed verifier engines.
 - **Owner's feedback** (`/Users/Shared/Lethe-Feedback.md` and chat): sidebar ✔;
   drag highlight ✔ round 3 (it was invisible; now coral, tested by pixels); "Back to
   editing" ✔ removed, editing continues from a result; NOT SAVED ✔ two causes fixed
@@ -30,8 +31,7 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
 - **Tests:** 121 unit/integration (Vitest, 34 fixtures), 4 Rust, 24 e2e (12 Chromium +
   12 WebKit), the network probe (7 checks + control).
-- **Git:** `main` pushed to `snowleopard-spec/lethe`, last commit `6503482` plus this
-  progress update.
+- **Git:** `main` pushed to `snowleopard-spec/lethe`, last commit: this progress update after `aa0c7ce`.
 
 ## Next steps
 
