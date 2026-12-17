@@ -7,11 +7,43 @@ the main account checks that copy and installs it into its own `~/Applications`.
 You don't need the repo, GitHub access, Python, Node or npm on the main account. Don't
 run `npm install` or any build there.
 
-A copy of this file is published next to the app, as `/Users/Shared/Lethe-SETUP.md`.
+A copy of this file is published next to the app, as `/Users/Shared/Lethe-SETUP.md`,
+with the install script, `/Users/Shared/Lethe-install.sh`.
 
 ---
 
-## Install or update (the whole procedure)
+## Install or update with the script (recommended)
+
+`/Users/Shared/Lethe-install.sh` does the whole procedure below: copy, check, ask, swap,
+open. It stops and installs nothing if any check fails.
+
+**Once, the first time:** read the script, then keep your own copy and run that one:
+
+```sh
+less /Users/Shared/Lethe-install.sh          # read it (q to quit)
+mkdir -p ~/bin
+cp /Users/Shared/Lethe-install.sh ~/bin/lethe-install.sh
+```
+
+Why your own copy: `/Users/Shared` is writable by the `pygolab` account, so a script run
+straight from there could be changed without you noticing, and the checks would mean
+nothing. Your copy only changes when you replace it. If a later build comes with a new
+version of the script, compare before replacing yours:
+`diff ~/bin/lethe-install.sh /Users/Shared/Lethe-install.sh`.
+
+**Every install or update:** quit Lethe (⌘Q), then
+
+```sh
+bash ~/bin/lethe-install.sh
+```
+
+It shows each check, the version and the CDHash, then asks `Install it? [y/N]`. Answer
+`y`. Don't run it with `sudo`.
+
+The manual steps below do exactly the same thing, if you'd rather run them by hand or
+want to know what each check means.
+
+## Install or update by hand (what the script does)
 
 Quit Lethe first if it's running (⌘Q). Then, in Terminal on the main account, run the
 three steps below. They're the same for the first install and for every update.

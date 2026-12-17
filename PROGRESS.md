@@ -10,33 +10,34 @@ log, record problems and how they were solved, and rewrite **Next steps**.
 
 ---
 
-## Current state (2026-12-16)
+## Current state (2026-12-17)
 
 - **Lethe v1 (browser app, `SPEC.md`): complete.** Its old publish to
   `/Users/Shared/lethe/` and the `serve.py` launch agent are retired; `serve.py` is now
   only the e2e test server.
 - **Spec B (standalone `Lethe.app`): P0–P4 built.** `npm run publish-local` runs every
   test, the network probe and the bundle checks, then publishes
-  `/Users/Shared/Lethe.app` plus `/Users/Shared/Lethe-SETUP.md`. Tested end to end
-  into a scratch folder; **not yet published for real** to `/Users/Shared`.
+  `/Users/Shared/Lethe.app` plus `/Users/Shared/Lethe-SETUP.md`. **Published
+  2026-12-17:** version `0.2.0+f1f58ec`, CDHash
+  `69115db069a3d098a0e6003dfaad609898e097b6`. The old web files in
+  `/Users/Shared/lethe/` were deleted.
 - **Tests:** 105 unit/integration (Vitest), 3 Rust, 12 e2e (6 Chromium + 6 WebKit), the
   network probe (7 checks + control).
-- **Git:** last pushed commit `3119c27` (P0). **Not yet committed:** all of P1–P4.
+- **Git:** P1–P4 pushed as `f1f58ec`.
 
 ## Next steps
 
-1. Commit and push P1–P4 (on request only). `publish-local.sh` refuses to publish
-   with uncommitted changes.
-2. Run `npm run publish-local` for real (writes `/Users/Shared/Lethe.app`).
-3. **Owner, on the main account:** follow `SETUP.md` (or `/Users/Shared/Lethe-SETUP.md`):
+1. **Owner, on the main account:** follow `SETUP.md` (or `/Users/Shared/Lethe-SETUP.md`);
+   the install script `/Users/Shared/Lethe-install.sh` (`scripts/install-lethe.sh`) does
+   the copy, checks and swap:
    install, note any Gatekeeper prompt (B7), and on the next update note any prompt
    (ad-hoc signing, B3.1).
-4. **Owner, B6.4 smoke test:** in the built app, redact `01-plain.pdf` and
+2. **Owner, B6.4 smoke test:** in the built app, redact `01-plain.pdf` and
    `02-embedded-subset.pdf` (in `tests/fixtures/` on `pygolab`) in normal and Maximum
    mode; check Verified, the saved file in Downloads, and NOT SAVED for one negative
    fixture (e.g. `24-vector-signature.pdf` with a box over the signature); test ⌘O and
    drag-and-drop. Record the date and macOS version in `NOTES.md`.
-5. **Deferred:** a self-signed certificate if updates prompt; an optional LuLu rule;
+3. **Deferred:** a self-signed certificate if updates prompt; an optional LuLu rule;
    delete `spike/` once nobody needs it.
 
 ## Environment on `pygolab`
@@ -196,7 +197,7 @@ Problems in the tooling, and fixes:
 Still open from P0, to be done during P1–P4: signing and update behaviour, B4.6 under
 Playwright WebKit, and the main-account Gatekeeper check.
 
-### 6. Spec B P1–P4 (uncommitted)
+### 6. Spec B P1–P4, commit `f1f58ec`, published 2026-12-17
 
 Step by step:
 
@@ -234,3 +235,17 @@ Problems and how they were solved:
   It needs internet access on `pygolab`.
 - **Permissions check verified to fail:** a copy re-signed with `network.server` added
   is rejected by `check-entitlements.sh`.
+
+### 7. Install script for the main account (2026-12-17)
+
+- `scripts/install-lethe.sh`, published as `/Users/Shared/Lethe-install.sh`: copy →
+  check (signature, one executable, no nested code, exactly four permissions) → show
+  version and CDHash → ask → swap → open. Uses only built-in macOS tools (`codesign`,
+  `PlistBuddy`, `ditto`), no Python.
+- Tested into a scratch folder: a good install; a copy re-signed with `network.server`
+  (stopped); a copy with an added file (stopped: signature); answering "n" (nothing
+  changed).
+- Fix during testing: the "is Lethe running?" check now looks only at the current
+  user's processes, so Lethe open on `pygolab` doesn't block the main account.
+- `SETUP.md`: the main account reviews the script once and runs its own copy from
+  `~/bin`, because `/Users/Shared` is writable by `pygolab`.
