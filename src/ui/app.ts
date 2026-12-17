@@ -2,6 +2,7 @@
 
 import { h, s, icon, clear, formatBytes } from './dom';
 import { log, timed } from '../log';
+import { sizeNotice } from './size';
 import { connect } from '../workers/rpc';
 import type { Engines } from '../pipeline/engines';
 import type { MupdfEngine } from '../engines/mupdf/engine';
@@ -831,6 +832,8 @@ export class App {
     const count = this.marks.length;
     this.panel.append(h('div', { class: 'panel-head' }, h('h2', {}, 'Marks'), h('span', { class: 'count num' }, count)));
     const scroll = h('div', { class: 'panel-scroll' });
+    const tooBig = this.doc ? sizeNotice(this.doc.working.length) : null;
+    if (tooBig) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14), tooBig));
     if (this.doc?.info.signed) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14), 'This PDF is digitally signed. Redacting removes the signatures and they will no longer be valid.'));
     if (this.doc?.info.encrypted) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('lock', 14), 'Password-protected original. The redacted copy is saved without a password.'));
     if (this.doc && this.doc.info.hiddenContentRemoved > 0) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14), `Content in hidden layers was found and is removed (${this.doc.info.hiddenContentRemoved} item${this.doc.info.hiddenContentRemoved > 1 ? 's' : ''}).`));
