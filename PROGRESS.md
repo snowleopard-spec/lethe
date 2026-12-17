@@ -17,8 +17,9 @@ log, record problems and how they were solved, and rewrite **Next steps**.
 - **Spec B (standalone `Lethe.app`): built, installed on the main account, in feedback
   rounds.** Published to `/Users/Shared/Lethe.app` with `Lethe-SETUP.md`,
   `Lethe-install.sh` and `Lethe-send-logs.sh` beside it.
-- **Latest published build:** `0.2.0+5a1243b` (2026-12-17), CDHash
-  `4885278a786c599b28d4f96517bb681d521543b9`. Out-of-memory fix for very large PDFs
+- **Latest published build:** `0.2.0+df09590` (2026-12-17), CDHash
+  `90e7ec6c300a1153722931c3392867f2c776031c`. Early size warning (log §13: notice above
+  200 MB, "likely too large" above 250 MB). Out-of-memory fix for very large PDFs
   (log §12: the owner's 184 MB file; 193 MB verified twice in a row; ~386 MB still too big,
   now with a clear "split the file" message). Also contains feedback rounds 1–4 (round 4:
   marks listed without their text):
@@ -35,7 +36,7 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
 - **Tests:** 121 unit/integration (Vitest, 34 fixtures), 4 Rust, 26 e2e (13 Chromium +
   13 WebKit), the network probe (7 checks + control).
-- **Git:** `main` pushed to `snowleopard-spec/lethe`, last commit: this progress update after `5a1243b`.
+- **Git:** `main` pushed to `snowleopard-spec/lethe`, last commit: this progress update after `df09590`.
 
 ## Next steps
 
@@ -420,7 +421,7 @@ Problems and how they were solved:
   whole-file copies). Not fixed; it fails with a clear message instead. If real files
   that large turn up, the next lever is applying redactions page range by page range.
 
-### 13. Early warning for PDFs likely too large (2026-12-17, in progress)
+### 13. Early warning for PDFs likely too large (2026-12-17), commit `cbf73e0`
 
 Step by step:
 
@@ -440,3 +441,8 @@ Step by step:
 5. Checked in the app (throwaway `.scratch/tests/zz-notice.spec.ts`, Chromium and WebKit):
    306 MB shows "likely too large"; 193 MB shows no notice.
 6. Full suites: `npm test` 124/124, `npm run e2e` 26/26. Committed `cbf73e0`.
+7. Published `0.2.0+df09590` (the version names the progress commit after `cbf73e0`;
+   `publish-local` refuses uncommitted changes, so PROGRESS.md is committed first),
+   CDHash `90e7ec6c300a1153722931c3392867f2c776031c`.
+8. Open question from the owner: can the file avoid being loaded into memory at all?
+   Options and findings are in §14 once decided.
