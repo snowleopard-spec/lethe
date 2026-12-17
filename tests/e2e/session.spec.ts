@@ -331,3 +331,45 @@ test('the diagnostic log has timings and gate details but no document text or fi
   for (const l of lines) expect(() => JSON.parse(l)).not.toThrow();
   if (process.env.LETHE_LOG_OUT) fs.appendFileSync(process.env.LETHE_LOG_OUT, lines.join('\n') + '\n');
 });
+
+test('Lethe.app confirms the save: saved, wrong size, and no answer', async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    (window as unknown as { __lines: string[] }).__lines = [];
+    (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args: { lines: string[] }) => { if (cmd === 'log_append') (window as unknown as { __lines: string[] }).__lines.push(...args.lines); },
+    };
+  });
+  await open(page, '01-plain.pdf');
+  await findAndMark(page, SECRET);
+  await redact(page);
+  const done = (r: { ok: boolean; name: string | null; bytes: number | null }) =>
+    page.evaluate((x) => (window as unknown as { __letheDownloadDone: (r: unknown) => void }).__letheDownloadDone(x), r);
+  const save = async () => {
+    const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download' }).click()]);
+    await expect(page.locator('.notice', { hasText: 'Saving…' })).toBeVisible();
+    return fs.statSync((await d.path())!).size;
+  };
+
+  // 1. Saved: the handler reports the right size → confirmed with the name.
+  const size = await save();
+  await done({ ok: true, name: '01-plain_redacted (1).pdf', bytes: size });
+  await expect(page.locator('.notice.ok')).toContainText('Saved to Downloads as 01-plain_redacted (1).pdf');
+
+  // 2. Wrong size on disk → an error, never "Saved".
+  await save();
+  await done({ ok: true, name: '01-plain_redacted (2).pdf', bytes: 10 });
+  await expect(page.locator('.notice.bad')).toContainText('wrong size');
+  await expect(page.locator('.notice.ok')).toHaveCount(0);
+
+  // 3. No answer from the handler → after 20 s, say it couldn't be confirmed.
+  await save();
+  await page.clock.fastForward(21_000);
+  await expect(page.locator('.notice.bad')).toContainText('could not confirm');
+
+  await page.clock.fastForward(1_000); // flush the log
+  const lines: string[] = await page.evaluate(() => (window as unknown as { __lines: string[] }).__lines);
+  const dd = lines.map((l) => JSON.parse(l)).filter((l) => l.ev === 'download-done');
+  expect(dd.map((l) => [l.ok, l.sizeOk ?? null, l.suffix ?? null, l.why ?? null])).toEqual([[true, true, 1, null], [true, false, 2, null], [false, null, null, 'timeout']]);
+  expect(lines.join('\n')).not.toMatch(/01-plain|\.pdf/);
+});

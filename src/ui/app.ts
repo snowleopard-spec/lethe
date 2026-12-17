@@ -77,6 +77,10 @@ const isOutOfMemory = (gate: GateResult) => gate.checks.some((c) => c.details.so
 
 type Doc = { name: string; original: Uint8Array; working: Uint8Array; pages: PageInfo[]; info: OpenInfo };
 type Result = { gate: GateResult; output: Uint8Array; name: string };
+/** How a save ended, from the app's download handler: the name in ~/Downloads and its size on disk. */
+type DownloadDone = { ok: boolean; name: string | null; bytes: number | null };
+/** No word from the app's download handler after this long: say so. */
+const SAVE_TIMEOUT_MS = 20_000;
 
 let idSeq = 0;
 const newId = () => `m${Date.now().toString(36)}${(idSeq++).toString(36)}`;
@@ -125,9 +129,15 @@ export class App {
   private thumbs: HTMLCanvasElement[] = [];
   private dupTimer = 0;
 
+  /** The last save from a result: shown in the report until the result is left. */
+  private save: { state: 'saving'; bytes: number } | { state: 'saved'; name: string } | { state: 'failed'; why: string } | null = null;
+  private saveTimer = 0;
+
   constructor(private root: HTMLElement) {}
 
   mount(): void {
+    // Lethe.app's download handler calls this when a save ends (src-tauri/src/main.rs).
+    (window as unknown as { __letheDownloadDone: (r: DownloadDone) => void }).__letheDownloadDone = (r) => this.downloadDone(r);
     const topbar = h('header', { class: 'topbar' },
       h('div', { class: 'brand' }, h('div', { class: 'logo', 'aria-hidden': 'true' }), h('span', { class: 'brand-name' }, 'Lethe'), h('span', { class: 'brand-sep', 'aria-hidden': 'true' }, '/'), this.fileNameEl),
       h('div', { class: 'toggle', role: 'group', 'aria-label': 'Tool' }, this.toolText, this.toolBox),
@@ -672,6 +682,40 @@ export class App {
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    // In Lethe.app the download handler confirms the file on disk; a plain browser can't.
+    if ('__TAURI_INTERNALS__' in window) {
+      this.save = { state: 'saving', bytes: r.output.length };
+      window.clearTimeout(this.saveTimer);
+      this.saveTimer = window.setTimeout(() => {
+        if (this.save?.state !== 'saving') return;
+        log('download-done', { ok: false, why: 'timeout' });
+        this.save = { state: 'failed', why: 'Lethe could not confirm the save. Check your Downloads folder, or try again.' };
+        this.renderPanel();
+      }, SAVE_TIMEOUT_MS);
+      this.renderPanel();
+    }
+  }
+
+  /** The download handler's report: confirm only if the file on disk has the bytes we saved. */
+  private downloadDone(r: DownloadDone): void {
+    if (this.save?.state !== 'saving') return;
+    window.clearTimeout(this.saveTimer);
+    const expected = this.save.bytes;
+    const sizeOk = r.bytes === expected;
+    // The log gets no file name: only the " (n)" suffix added when the name was taken.
+    log('download-done', { ok: r.ok, sizeOk, bytes: r.bytes, suffix: Number(/ \((\d+)\)\.[^.]*$/.exec(r.name ?? '')?.[1] ?? 0) });
+    this.save = r.ok && sizeOk && r.name
+      ? { state: 'saved', name: r.name }
+      : { state: 'failed', why: !r.ok ? 'The file was not saved. Try again.' : `The saved file has the wrong size (${r.bytes ?? 0} of ${expected} bytes). Delete it from Downloads and try again.` };
+    this.renderPanel();
+  }
+
+  private saveNotice(): HTMLElement | null {
+    const s = this.save;
+    if (!s) return null;
+    if (s.state === 'saving') return h('p', { class: 'notice', role: 'status' }, icon('download', 14), 'Saving…');
+    if (s.state === 'saved') return h('p', { class: 'notice ok', role: 'status' }, icon('check', 14), h('span', {}, 'Saved to Downloads as ', h('strong', {}, s.name)));
+    return h('p', { class: 'notice bad', role: 'alert' }, icon('x', 14), s.why);
   }
 
   /** Leave a result (its output is discarded) and continue editing. */
@@ -679,6 +723,8 @@ export class App {
     log('back-to-editing', { marks: this.marks.length, why });
     this.phase = 'editing';
     this.result = null;
+    this.save = null;
+    window.clearTimeout(this.saveTimer);
     this.highlight = null;
     this.steps.clear();
   }
@@ -898,6 +944,8 @@ export class App {
       h('h2', { class: passed ? 'ok' : 'bad' }, passed ? icon('check', 15) : icon('x', 15), passed ? 'Verified' : 'Not saved'),
     ));
     const scroll = h('div', { class: 'panel-scroll' });
+    const saved = this.saveNotice();
+    if (saved) scroll.append(saved);
     if (passed) {
       const ul = h('ul', { class: 'checks' });
       for (const c of r.gate.checks) {

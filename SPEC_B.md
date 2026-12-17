@@ -200,6 +200,13 @@ is noted in `NOTES.md`.
   URLs; set the destination to `~/Downloads/<name>`, adding ` (1)`, ` (2)` … rather
   than overwriting, and use only the file name the page gave (no path parts).
   Refuse anything else.
+- **Save confirmation** (added 2026-12-18): when a download finishes (or is refused),
+  `on_download` checks the file on disk and calls `window.__letheDownloadDone({ok, name,
+  bytes})` in the page with `webview.eval` (no new command or permission; the name is
+  escaped as a JS string). The report says "Saved to Downloads as <name>" only when the
+  size on disk equals the bytes the page saved; otherwise, or after 20 s with no answer,
+  it shows an error. On macOS Tauri's Finished event has no path, so the destination
+  chosen at Requested is remembered by URL.
 
 Don't add the opener or shell plugins. Keep `main.rs` small enough to review in one
 sitting, under about 90 lines.

@@ -53,3 +53,14 @@ fn log_append_limits_and_rotates() {
     assert_eq!(std::fs::read_to_string(dir.join("lethe.log")).unwrap(), "after\n");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn download_done_script_escapes_the_name() {
+    assert_eq!(
+        download_done_js(true, Some("a_redacted (1).pdf"), Some(42)),
+        "window.__letheDownloadDone && window.__letheDownloadDone({ok:true,name:\"a_redacted (1).pdf\",bytes:42})"
+    );
+    assert_eq!(download_done_js(false, None, None), "window.__letheDownloadDone && window.__letheDownloadDone({ok:false,name:null,bytes:null})");
+    // Quotes, backslashes, line separators and angle brackets can't break out of the string.
+    assert_eq!(js_string("x\"};alert(1)//\\\u{2028}</script>"), "\"x\\\"};alert(1)//\\\\\\u2028\\u003c/script\\u003e\"");
+}

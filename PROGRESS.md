@@ -493,3 +493,28 @@ Owner's log `20261217-234559` (build `df09590`):
 11. `npm run e2e` 26/26. Committed with this entry; published next.
 12. Published `0.2.0+6182c8d`, CDHash `d5528736439f7f114886d973944bfa9dcca43508`. Not yet proven on the owner's
     page-6 file (no copy here); the Save anyway button is not exercised by e2e.
+
+### 15. Download confirmation (2026-12-18, in progress)
+
+1. Request (pygolab): acknowledge that the file was saved, so the owner doesn't have to
+   check Downloads. Today the UI logs the click only; `on_download` in `main.rs` ignores
+   the Finished event. Plan: Rust reports Finished (success, final file name) to the page;
+   the report shows "Saved to Downloads as …" or an error; the log gets the outcome
+   (success, suffix only, no name).
+2. Finding: on macOS Tauri's `DownloadEvent::Finished` always has `path: None`. Design:
+   remember the destination chosen at `Requested` (keyed by the blob URL); at `Finished`
+   read the file's size on disk and call the page with `webview.eval` (no new command,
+   no new permission: the IPC surface stays "one command"). A blocked request is reported
+   too. The page compares the size with the bytes it saved.
+3. Built (Rust, `main.rs`): `pending` map URL → destination; `Finished` reads the file's
+   size on disk and calls `window.__letheDownloadDone({ok, name, bytes})` via
+   `webview.eval`; a refused request reports `ok:false`. `js_string` escapes the name
+   (quotes, backslashes, control chars, U+2028/9, `<` `>`). `cargo test` 5/5 (new escaping test).
+4. Built (page, `app.ts`): after Download / Save anyway in Lethe.app the report shows
+   "Saving…", then **"Saved to Downloads as <name>"** only if the size on disk equals the
+   bytes saved; otherwise an error (not saved / wrong size), or after 20 s "could not
+   confirm". Log: `download-done` {ok, sizeOk, bytes, suffix} or {ok:false, why:'timeout'};
+   no file name. Plain browsers show no confirmation (they can't know).
+5. e2e: "Lethe.app confirms the save" (fake handler + Playwright clock): saved, wrong
+   size, timeout, and the log lines; passes in Chromium and WebKit.
+6. Full suites: `npm test` 128/128, `npm run e2e` 28/28, `cargo test` 5/5. SPEC_B §B4 'Save confirmation'. Committed with this entry; published next.

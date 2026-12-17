@@ -2,7 +2,9 @@
 // the in-app network blocks (SPEC_B B3 layer 1, B4.3); keep it small enough to review.
 mod log;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use tauri::http::HeaderValue;
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{Url, WebviewUrl, WebviewWindowBuilder};
@@ -36,7 +38,37 @@ fn destination(dir: &Path, suggested: &Path) -> Option<PathBuf> {
         .find(|p| !p.exists())
 }
 
+/// A JSON string literal for `s`, safe to embed in a script.
+fn js_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' || c == '<' || c == '>' => {
+                out.push_str(&format!("\\u{:04x}", c as u32))
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The script that tells the page how a download ended (`window.__letheDownloadDone`,
+/// in src/ui/app.ts): whether it was saved, the file name in ~/Downloads, its size on disk.
+fn download_done_js(ok: bool, name: Option<&str>, bytes: Option<u64>) -> String {
+    format!(
+        "window.__letheDownloadDone && window.__letheDownloadDone({{ok:{},name:{},bytes:{}}})",
+        ok,
+        name.map(js_string).unwrap_or_else(|| "null".into()),
+        bytes.map(|b| b.to_string()).unwrap_or_else(|| "null".into()),
+    )
+}
+
 fn main() {
+    // Destinations chosen at Requested, by download URL: on macOS, Finished has no path.
+    let pending: Arc<Mutex<HashMap<String, PathBuf>>> = Arc::default();
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![log::log_append])
         .setup(|app| {
@@ -60,13 +92,28 @@ fn main() {
                     own_origin(u)
                 })
                 .on_new_window(|_, _| NewWindowResponse::Deny)
-                .on_download(|_, event| match event {
+                .on_download(move |webview, event| match event {
                     DownloadEvent::Requested { url, destination: dest } => {
                         let home = std::env::var_os("HOME").map(PathBuf::from);
                         match (allowed_download(&url), home.and_then(|h| destination(&h.join("Downloads"), dest))) {
-                            (true, Some(path)) => { *dest = path; true }
-                            _ => false,
+                            (true, Some(path)) => {
+                                pending.lock().unwrap().insert(url.to_string(), path.clone());
+                                *dest = path;
+                                true
+                            }
+                            _ => {
+                                let _ = webview.eval(download_done_js(false, None, None));
+                                false
+                            }
                         }
+                    }
+                    DownloadEvent::Finished { url, path, success } => {
+                        // Confirm on disk: the file is there, and how big it is.
+                        let path = pending.lock().unwrap().remove(url.as_str()).or(path);
+                        let size = path.as_ref().and_then(|p| std::fs::metadata(p).ok()).filter(|m| m.is_file()).map(|m| m.len());
+                        let name = path.as_ref().and_then(|p| p.file_name()).and_then(|n| n.to_str());
+                        let _ = webview.eval(download_done_js(success && size.is_some(), name, size));
+                        true
                     }
                     _ => true,
                 })
