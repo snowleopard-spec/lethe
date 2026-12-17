@@ -305,3 +305,13 @@ Any change to the marks discards the result (and its output, so a stale file can
 downloaded) and returns to the marks list. The result panel keeps an optional "Edit
 marks" button for removing marks from the list. Deviates from SPEC.md §5 (lines 111,
 173–174), at the owner's request.
+
+## Feedback round 4: no marked text in the side panel (2026-12-17)
+
+Owner: the side panel repeated the redacted text verbatim; not wanted. Marks are now
+labelled "Text · N characters[, M lines]" or "Box", with the page; the Verified report's
+per-mark coverage uses the same label, and so does the remove button's accessible name.
+The text is still kept in memory (Find's "Mark all?" uses it) but never shown. Deviates
+from SPEC.md §5, which listed marks by their text. New e2e test: the panel never contains
+the secret, before or after redaction. (One unrelated WebKit run timed out waiting for a
+download in the full-session test; it passed alone and on a full rerun.)

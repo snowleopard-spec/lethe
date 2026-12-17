@@ -242,6 +242,19 @@ test('after a result, marking more text continues editing without a button; re-s
   await expect(page.locator('.mark-row')).toHaveCount(2);
 });
 
+test('the side panel never repeats the marked text', async ({ page }) => {
+  await open(page, '01-plain.pdf');
+  await page.waitForSelector('.page canvas.render');
+  await page.fill('input[type=search]', SECRET);
+  await page.press('input[type=search]', 'Enter');
+  await expect(page.locator('.mark-row')).toHaveCount(1);
+  await expect(page.locator('.mark-row')).toContainText('Text · 11 characters');
+  await expect(page.locator('.panel')).not.toContainText(SECRET);
+  await redact(page);
+  await expect(page.locator('.panel-head h2')).toHaveText(/Verified/i);
+  await expect(page.locator('.panel')).not.toContainText(SECRET);
+});
+
 test('the drag highlight is clearly visible on the page', async ({ page }) => {
   await open(page, '01-plain.pdf');
   await page.waitForSelector('.page canvas.render');

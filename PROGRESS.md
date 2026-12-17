@@ -22,15 +22,16 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   character-level highlight (now visible), fixed sidebar, automatic diagnostic log, the
   MuPDF TJ-shift workaround, PDFium per-axis scale in B1, editing straight from a result,
   warmed verifier engines.
-- **Owner's feedback** (`/Users/Shared/Lethe-Feedback.md` and chat): sidebar ✔;
+- **Owner's feedback** (`/Users/Shared/Lethe-Feedback.md` and chat), rounds 1–3 confirmed
+  "working well"; round 4: side panel no longer repeats the marked text ✔; sidebar ✔;
   drag highlight ✔ round 3 (it was invisible; now coral, tested by pixels); "Back to
   editing" ✔ removed, editing continues from a result; NOT SAVED ✔ two causes fixed
   (round 2: MuPDF TJ shift, check E; round 3: PDFium page-size flooring, check B1);
   logging ✔; slowness: first-run delay fixed, waiting for logs from larger documents.
 - **Logs received:** 2 in `/Users/Shared/Lethe-logs/` (read with
   `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
-- **Tests:** 121 unit/integration (Vitest, 34 fixtures), 4 Rust, 24 e2e (12 Chromium +
-  12 WebKit), the network probe (7 checks + control).
+- **Tests:** 121 unit/integration (Vitest, 34 fixtures), 4 Rust, 26 e2e (13 Chromium +
+  13 WebKit), the network probe (7 checks + control).
 - **Git:** `main` pushed to `snowleopard-spec/lethe`, last commit: this progress update after `aa0c7ce`.
 
 ## Next steps
@@ -352,3 +353,14 @@ Problems and how they were solved:
   highlight's position, never that it was visible. The new test compares pixels.
 
 Tests: 121 unit/integration (34 fixtures), 24 e2e (12 per engine), 4 Rust.
+
+### 11. Feedback round 4: no marked text in the side panel (2026-12-17)
+
+1. Owner: rounds 1–3 "working well"; the side panel shouldn't repeat the redacted text.
+2. Marks now show "Text · N characters[, M lines]" / "Box" and the page, in the list,
+   the Verified coverage list and the remove button's label. E2e test added.
+
+Problems: one flaky WebKit timeout waiting for a download in the full-session test;
+passed alone and on a full rerun (26/26). Watch for it.
+
+Tests: 121 unit/integration, 26 e2e (13 per engine), 4 Rust.

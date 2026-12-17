@@ -372,6 +372,14 @@ export class App {
     await this.findAndMark(m.text);
   }
 
+  /** A mark's label in the side panel: never the redacted text itself (owner, 2026-12-17). */
+  private markLabel(m: Mark): string {
+    if (m.kind === 'area') return 'Box';
+    const n = m.text.replace(/\s/g, '').length;
+    const lines = m.quads.length > 1 ? `, ${m.quads.length} lines` : '';
+    return `Text · ${n} character${n === 1 ? '' : 's'}${lines}`;
+  }
+
   private removeMark(id: string): void {
     this.marks = this.marks.filter((m) => m.id !== id);
     if (this.selected === id) this.selected = null;
@@ -787,10 +795,10 @@ export class App {
         h('div', { class: 'mark-head' },
           h('button', { type: 'button', class: 'mark-main', 'aria-current': sel ? 'true' : undefined, onclick: () => this.selectMark(m.id) },
             h('span', { class: `dot${m.kind === 'area' ? ' area' : ''}`, 'aria-hidden': 'true' }),
-            h('span', { class: `mark-text${m.kind === 'area' ? ' area' : ''}` }, m.kind === 'text' ? m.text : 'Area'),
+            h('span', { class: `mark-text${m.kind === 'area' ? ' area' : ''}` }, this.markLabel(m)),
             h('span', { class: 'mark-page' }, `p${m.page + 1}`),
           ),
-          this.editable ? h('button', { type: 'button', class: 'icon-btn mark-remove', 'aria-label': `Remove mark: ${m.kind === 'text' ? m.text : 'area'}`, title: 'Remove mark', onclick: () => this.removeMark(m.id) }, icon('x', 14)) : null,
+          this.editable ? h('button', { type: 'button', class: 'icon-btn mark-remove', 'aria-label': `Remove mark: ${this.markLabel(m)}, page ${m.page + 1}`, title: 'Remove mark', onclick: () => this.removeMark(m.id) }, icon('x', 14)) : null,
         ),
         dup > 0 && this.editable ? h('div', { class: 'dup' }, `Also appears ${dup} time${dup > 1 ? 's' : ''} unmarked: `, h('button', { type: 'button', class: 'link', onclick: () => void this.markAllLike(m) }, 'Mark all?')) : null,
       ));
@@ -839,7 +847,7 @@ export class App {
           const cov = h('div', { class: 'cov' });
           for (const m of this.marks) {
             const engines = r.gate.perMarkCoverage[m.id] ?? [];
-            cov.append(h('div', {}, h('span', {}, m.kind === 'text' ? m.text : `Area, p${m.page + 1}`), ' · ', engines.length ? engines.map((e) => ENGINE_NAMES[e]).join(', ') : 'pixel check only'));
+            cov.append(h('div', {}, h('span', {}, `${this.markLabel(m)}, p${m.page + 1}`), ' · ', engines.length ? engines.map((e) => ENGINE_NAMES[e]).join(', ') : 'pixel check only'));
           }
           ul.append(cov);
         }
