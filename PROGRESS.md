@@ -419,3 +419,24 @@ Problems and how they were solved:
 - **~386 MB is beyond the 2 GB heap** even on a fresh worker (the apply step needs several
   whole-file copies). Not fixed; it fails with a clear message instead. If real files
   that large turn up, the next lever is applying redactions page range by page range.
+
+### 13. Early warning for PDFs likely too large (2026-12-17, in progress)
+
+Step by step:
+
+1. Plan: a notice in the side panel when the opened file's working copy is above a size
+   threshold, in the style of the signed/encrypted notices (`app.ts` ~834). Threshold to be
+   measured between 193 MB (passes) and 386 MB (fails) in WebKit, the app's engine.
+2. Measured in WebKit with `.scratch/big.mjs` files (17–34 A4 pages of images), two runs
+   each: 193 MB and 250 MB Verified; 272 MB, 306 MB, 386 MB NOT SAVED (out of memory).
+   So the ceiling for image-heavy files is ~250–270 MB of working copy; real files with a
+   different structure may hit it earlier.
+3. Decision: two tiers on the working-copy size. Over 250 MB: "likely too large, split it
+   first". 200–250 MB: "close to the limit; if it runs out of memory, split it". The
+   owner's 184 MB file gets no notice.
+4. Built: `src/ui/size.ts` (`sizeNotice()`, thresholds `NEAR_LIMIT` 200 MB and
+   `LIKELY_TOO_LARGE` 250 MB), shown in the marks panel above the signed/encrypted notices;
+   unit test `tests/unit/size.test.ts` (3 tests).
+5. Checked in the app (throwaway `.scratch/tests/zz-notice.spec.ts`, Chromium and WebKit):
+   306 MB shows "likely too large"; 193 MB shows no notice.
+6. Full suites: `npm test` 124/124, `npm run e2e` 26/26. Committed `cbf73e0`.
