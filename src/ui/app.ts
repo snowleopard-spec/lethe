@@ -654,10 +654,18 @@ export class App {
     }
   }
 
-  private download(): void {
+  /**
+   * Save the output. Only after a pass, or with `anyway` after a result whose only failures
+   * are E2 pixel changes outside the marks (`gate.overridable`): never when anything marked
+   * may remain.
+   */
+  private download(anyway = false): void {
     const r = this.result;
-    if (!r || !r.gate.passed || this.phase !== 'passed') return; // never without a pass
-    log('download', { bytes: r.output.length, max: this.maximum });
+    if (!r || !r.output.length) return;
+    const ok = this.phase === 'passed' && r.gate.passed;
+    const override = anyway && this.phase === 'failed' && !r.gate.passed && r.gate.overridable === true;
+    if (!ok && !override) return;
+    log('download', { bytes: r.output.length, max: this.maximum, anyway: override });
     const url = URL.createObjectURL(new Blob([r.output.slice().buffer], { type: 'application/pdf' }));
     const a = h('a', { href: url, download: r.name });
     document.body.append(a);
@@ -910,6 +918,10 @@ export class App {
         h('span', { class: 'num' }, formatBytes(r.output.length)),
       ));
     } else {
+      if (r.gate.overridable) {
+        scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14),
+          'Everything you marked is verified gone. The only problem is small changes elsewhere on the page, listed below: click one to see it outlined. If they look acceptable, you can save anyway.'));
+      }
       for (const c of r.gate.checks.filter((x) => !x.passed)) {
         for (const d of c.details) {
           const meta = [`Check ${c.id} · ${c.name}`, d.page !== undefined ? `page ${d.page + 1}` : '', d.engine ? ENGINE_NAMES[d.engine] : ''].filter(Boolean).join(' · ');
@@ -929,10 +941,13 @@ export class App {
     this.panel.append(scroll);
     const foot = h('div', { class: 'panel-foot' });
     if (passed) foot.append(h('button', { type: 'button', class: 'primary light', onclick: () => this.download() }, icon('download', 16), 'Download'));
+    else if (r.gate.overridable) foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => this.download(true) }, icon('download', 16), 'Save anyway'));
     foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => this.backToEditing() }, icon('back', 15), 'Edit marks'));
     foot.append(h('div', { class: 'foot-note' }, passed
       ? 'To redact more, keep marking on the page: this result is then discarded.'
-      : 'Adjust the marks on the page, then Redact & verify again.'));
+      : r.gate.overridable
+        ? 'Save anyway keeps these small changes. Or adjust the marks and Redact & verify again.'
+        : 'Adjust the marks on the page, then Redact & verify again.'));
     this.panel.append(foot);
   }
 

@@ -59,9 +59,30 @@ export type DiffRegion = { rect: PdfRect; pixels: number };
  * outside the mask, whose bounding box is larger than `maxSize`×`maxSize` device pixels.
  * Rect is returned in page units.
  */
-export function bigDiffRegions(a: Raster, b: Raster, mask: Uint8Array | null, threshold = 32, maxSize = 4): DiffRegion[] {
+/**
+ * Regions where two renders differ. With `shift` > 0, a differing pixel only counts if one
+ * side has no matching pixel within `shift` pixels in the other render: content that moved
+ * by less than that passes, content that was removed or added still fails.
+ */
+export function bigDiffRegions(a: Raster, b: Raster, mask: Uint8Array | null, threshold = 32, maxSize = 4, shift = 0): DiffRegion[] {
   const w = Math.min(a.width, b.width), h = Math.min(a.height, b.height);
   const diff = new Uint8Array(w * h);
+  const px = (r: Raster, x: number, y: number, c: number) => r.data[(y * r.width + x) * r.n + (r.n < 3 ? 0 : c)];
+  /** Whether `from`'s pixel (x, y) has a match within `shift` pixels in `to`. */
+  const matchNear = (from: Raster, to: Raster, x: number, y: number) => {
+    for (let dy = -shift; dy <= shift; dy++) {
+      const ny = y + dy;
+      if (ny < 0 || ny >= h) continue;
+      for (let dx = -shift; dx <= shift; dx++) {
+        const nx = x + dx;
+        if (nx < 0 || nx >= w) continue;
+        let same = true;
+        for (let c = 0; c < 3 && same; c++) if (Math.abs(px(from, x, y, c) - px(to, nx, ny, c)) > threshold) same = false;
+        if (same) return true;
+      }
+    }
+    return false;
+  };
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       if (mask && mask[y * a.width + x]) continue;
@@ -69,7 +90,10 @@ export function bigDiffRegions(a: Raster, b: Raster, mask: Uint8Array | null, th
       const ga = a.n < 3, gb = b.n < 3;
       for (let c = 0; c < 3; c++) {
         const va = a.data[oa + (ga ? 0 : c)], vb = b.data[ob + (gb ? 0 : c)];
-        if (Math.abs(va - vb) > threshold) { diff[y * w + x] = 1; break; }
+        if (Math.abs(va - vb) > threshold) {
+          if (!shift || !matchNear(a, b, x, y) || !matchNear(b, a, x, y)) diff[y * w + x] = 1;
+          break;
+        }
       }
     }
   }

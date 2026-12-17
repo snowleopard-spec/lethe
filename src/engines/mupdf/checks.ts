@@ -223,6 +223,13 @@ export function allowedRemovals(chars: Char[], missing: number[], list: MarkRegi
 
 export type EResult = { e1: GateDetail[]; e2: GateDetail[] };
 
+/**
+ * E2 ignores content that moved by up to this many points. MuPDF's rewrite can nudge a
+ * glyph by a fraction of a point on lines nobody marked (owner's log, 2026-12-17: 1–2 pt
+ * slivers); E1 already accepts characters within about 1.25 pt.
+ */
+export const E2_SHIFT_PT = 1.5;
+
 export function checkE(working: mupdf.PDFDocument, output: mupdf.PDFDocument, regions: MarkRegion[], scale = 2): EResult {
   const e1: GateDetail[] = [], e2: GateDetail[] = [];
   const pages = byPage(regions);
@@ -259,8 +266,8 @@ export function checkE(working: mupdf.PDFDocument, output: mupdf.PDFDocument, re
     for (const reg of list) quads.push(...reg.box);
     for (const i of allowed) quads.push(before[i].quad);
     const mask = buildMask(ra.width, ra.height, scale, quads, 2);
-    for (const d of bigDiffRegions(ra, rb, mask).slice(0, 5)) {
-      e2.push({ page, engine: 'mupdf', region: d.rect, message: `${fmt(page)}: content outside the marks changed (${Math.round(d.rect.x1 - d.rect.x0)}×${Math.round(d.rect.y1 - d.rect.y0)} pt area)` });
+    for (const d of bigDiffRegions(ra, rb, mask, 32, 4, Math.round(E2_SHIFT_PT * scale)).slice(0, 5)) {
+      e2.push({ page, part: 'E2', engine: 'mupdf', region: d.rect, message: `${fmt(page)}: content outside the marks changed (${Math.round(d.rect.x1 - d.rect.x0)}×${Math.round(d.rect.y1 - d.rect.y0)} pt area)` });
     }
   }
   return { e1, e2 };

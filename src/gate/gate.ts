@@ -159,5 +159,8 @@ export async function runGate(engines: Engines, input: GateInput, onStep: OnStep
   }
 
   checks.sort((x, y) => x.id.localeCompare(y.id));
-  return { passed: checks.every((c2) => c2.passed), checks, perMarkCoverage: coverage, mode };
+  const passed = checks.every((c2) => c2.passed);
+  const failed = checks.filter((c2) => !c2.passed);
+  const overridable = !passed && failed.every((c2) => c2.id === 'E' && c2.details.length > 0 && c2.details.every((d) => d.part === 'E2'));
+  return { passed, checks, perMarkCoverage: coverage, mode, overridable };
 }

@@ -446,3 +446,46 @@ Step by step:
    CDHash `90e7ec6c300a1153722931c3392867f2c776031c`.
 8. Open question from the owner: can the file avoid being loaded into memory at all?
    Options and findings are in §14 once decided.
+
+### 14. Check E failure on a small 35-page PDF (2026-12-17, in progress)
+
+Owner's log `20261217-234559` (build `df09590`):
+
+1. The 184 MB file now works: opened in 8.3 s, redacted and **Verified** in 39 s. The
+   memory fix is confirmed on the real document.
+2. A different file (35 pages, 0.66 MB) passed twice, then failed twice with check E
+   "content outside the marks changed" on page 6: tiny areas (1–2 × 3–7 pt) at about
+   (378, 570), (381, 573), (468, 765), (470, 450). Not memory. Investigating whether this
+   is a real side effect of redaction or a check that is too strict.
+3. Reading: E1 (characters) passed; E2 (pixels) flagged 1–2 pt wide, glyph-tall slivers on
+   unmarked lines, identical across both runs whatever was marked. That is the shape of a
+   glyph moved by a fraction of a point (E1 tolerates ~0.75 pt, E2 sees the edge pixels).
+   Hypothesis: the round-2 TJ workaround rewrites every TJ on a marked page as per-glyph
+   Tj, and MuPDF's re-emission then drifts glyphs on long justified lines (rounding /
+   Tw/Tc). Trying to reproduce with a synthetic page.
+4. Reproduction attempt (`.scratch/edrift.mjs`, `.scratch/tests/zz-e.test.ts`): 7 synthetic
+   justified pages (30 lines of kerned TJ with fractional spacing; Helvetica, embedded TTF,
+   Identity-H; with Tw/Tc and Tz), two lines marked: all PASS. Not reproduced; the
+   trigger is something specific to the owner's PDF. Without the document, the next step
+   is more diagnostics in the log (positions, fonts, operators, no text).
+5. Owner's suggestion under discussion: when only E2 fails, warn and allow saving anyway.
+6. Decision (pygolab, 23:55): (a) make E2 less sensitive: a changed pixel only counts if no
+   similar pixel lies within ~1.5 pt in the other render, so sub-point glyph moves pass
+   while removed or added content still fails; (b) add "Save anyway" when the only failing
+   check is E2 (A, B, C, D and E1 pass), with a warning and the spots outlined; logged.
+   Needs a SPEC.md change (download only on a full pass).
+7. Built (engine side): `bigDiffRegions(…, shift)` in `src/gate/pixels.ts` counts a
+   changed pixel only if one render has no matching pixel within `shift` px in the other;
+   E2 uses `E2_SHIFT_PT` = 1.5 pt (3 px at 2×). E2 region details carry `part: 'E2'`;
+   `GateResult.overridable` is true when the only failures are such details (a page-size
+   change or a comparison error is not overridable).
+8. Built (UI): when `overridable`, the failed report shows a notice ("Everything you marked
+   is verified gone…") and a secondary **Save anyway** button; `download(anyway)` re-checks
+   phase, `gate.overridable` and a non-empty output, and logs `anyway: true`.
+9. Tests: `tests/unit/pixels.test.ts` (4: a 2 px move passes with tolerance and fails
+   without; a 10 px move, a removed bar and an added bar still fail); negative tests now
+   assert `overridable` false for B3 and for lost text (E1), true for the removed table
+   hairline (still caught by E2 with the tolerance). `npm test` 128/128.
+10. SPEC.md: principle 2, §3 report, §4.3 failed state, §7 intro, §7.5 E2 tolerance, §7.7
+    `part`/`overridable`, new §7.8 Save anyway.
+11. `npm run e2e` 26/26. Committed with this entry; published next.

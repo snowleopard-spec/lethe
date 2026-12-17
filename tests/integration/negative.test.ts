@@ -73,6 +73,7 @@ describe('negative tests: the gate must fail', () => {
     const s = await openSession('24-vector-signature.pdf');
     const r = await run(s, await marksFrom(s, [{ area: { x0: SIG.x, y0: SIG.y - 5, x1: SIG.x + 60, y1: SIG.y + 25 }, space: 'user' }]));
     expect(failedIds(r.gate)).toEqual(['B']);
+    expect(r.gate.overridable).toBe(false); // never "Save anyway" when a mark may leak
   });
 
   it('unmarked text removed → E', async () => {
@@ -84,6 +85,7 @@ describe('negative tests: the gate must fail', () => {
     const g = await regate(s, marks, output);
     expect(check(g, 'E').passed).toBe(false);
     expect(check(g, 'E').details.some((x) => x.message.includes('unmarked text was removed'))).toBe(true);
+    expect(g.overridable).toBe(false); // lost text (E1) blocks
   });
 
   it('unmarked graphic removed → E', async () => {
@@ -96,6 +98,9 @@ describe('negative tests: the gate must fail', () => {
     const g = await regate(s, marks, output);
     expect(check(g, 'E').passed).toBe(false);
     expect(check(g, 'E').details.some((x) => x.message.includes('outside the marks changed'))).toBe(true);
+    // A removed hairline still fails with E2's shift tolerance; only E2 failed, so the
+    // user may look at it and save anyway.
+    expect(g.overridable).toBe(true);
   });
 
   it('"before" counts from the original instead of the working copy (fixture 12) → coverage rule', async () => {

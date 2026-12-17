@@ -37,6 +37,8 @@ export type GateDetail = {
   message: string;
   /** Page-space region to outline in the UI when the failure is clicked. */
   region?: PdfRect;
+  /** Set on check E pixel changes (E2 regions): the only failures "Save anyway" accepts. */
+  part?: 'E2';
 };
 
 export type CheckId = 'A' | 'B' | 'C' | 'D' | 'E';
@@ -55,6 +57,11 @@ export type GateResult = {
   checks: CheckResult[];
   perMarkCoverage: Record<string, EngineId[]>;
   mode: Mode;
+  /**
+   * Not passed, but the only failures are E2 pixel changes outside the marks: everything
+   * marked is verified gone, so the user may save anyway after looking at them.
+   */
+  overridable?: boolean;
 };
 
 export type PageInfo = {

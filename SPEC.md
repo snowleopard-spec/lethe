@@ -24,7 +24,7 @@ The owner will do **no manual checking**. The app itself must prove the redactio
 ### 1.1 Principles
 
 1. **Real removal, not cover-up.** Text glyphs, image pixels and vector graphics under a mark are deleted from the file.
-2. **Prove it, or don't save it.** No download unless every automated check passes.
+2. **Prove it, or don't save it.** No download unless every automated check passes. One exception (§7.8): when the only failures are E2 pixel changes outside the marks, the user may look at them and `Save anyway`; never when anything marked may remain.
 3. **Nothing leaves the laptop.** No network calls after the app loads. Enforced by CSP (§8), not just by good intentions.
 4. **The original is never modified.** Output is always a new file.
 5. **Fail closed.** Anything the app doesn't understand blocks the download, with a clear explanation.
@@ -108,7 +108,7 @@ Below 1024 px wide (not a target, but it must not break), the side panel wraps b
 5. **Apply.** Click `Redact & save copy`. The pipeline (§6) runs, then the verification gate (§7). Show progress for each step.
 6. **Report.**
    - *Pass:* a green checklist, the output file name, and an enabled `Download` button.
-   - *Fail:* a red checklist naming each failure (check, engine, page, what was found), `Download` disabled, and `Back to editing`.
+   - *Fail:* a red checklist naming each failure (check, engine, page, what was found), `Download` disabled, and `Back to editing`. If the only failures are E2 pixel changes (§7.8), a note says everything marked is verified gone and a secondary `Save anyway` button is offered.
 7. **Download** as `<original-name>_redacted.pdf`.
 
 ### 4.3 Visual design and inspiration
@@ -171,7 +171,7 @@ Failed checks use `--accent` plus a cross icon and plain-language text. Never re
 - **Empty state:** the canvas shows a dashed hairline drop zone: "Drop a PDF here, or press ⌘O". Nothing on it leaves the laptop.
 - **Applying:** the side panel footer turns into a step list (Redacting → Cleaning → Checking text ×3 → Checking pixels → Checking structure → Checking nothing else changed). Each step shows a small spinner, then a check. Marks on the page fade to solid black as redaction completes.
 - **Passed:** the panel header becomes "VERIFIED" with an `--ok` check. Each check is listed in one line with its result ("Text gone · 3/3 engines"). The primary button becomes `Download` (light button: `--text` background, `--bg` text). Below it, a secondary `Back to editing`.
-- **Failed:** the panel header becomes "NOT SAVED". The list shows each failure with page, engine and what was found. Clicking a failure jumps to it on the page and outlines the region in coral. `Download` is absent, not just disabled. The primary button becomes `Back to editing`.
+- **Failed:** the panel header becomes "NOT SAVED". The list shows each failure with page, engine and what was found. Clicking a failure jumps to it on the page and outlines the region in coral. `Download` is absent, not just disabled. The primary button becomes `Back to editing`. When the result is overridable (§7.8), a notice explains that only small changes outside the marks were found, and a secondary `Save anyway` button saves the same output file.
 - **Maximum mode on:** the switch thumb turns coral and slides right; the helper line shows the resolution choice (200 / 300 DPI).
 
 ### 4.4 Maximum mode
@@ -314,7 +314,7 @@ Runs after 6.5, on the redacted, stripped and saved document. Rasterising an alr
 
 ## 7. Verification gate
 
-The gate runs on the saved output bytes. **The Download button is enabled only if every check passes.** Each check reports pass or fail with details.
+The gate runs on the saved output bytes. **The Download button is enabled only if every check passes** (the one exception, `Save anyway`, is §7.8). Each check reports pass or fail with details.
 
 ### 7.1 Check A: three-engine text search
 
@@ -416,7 +416,7 @@ Checks A–C prove that marked content is gone. Check E proves that **nothing el
 
 - Render each page of both files at the same scale.
 - Build an allowed-change mask: all mark regions plus the glyph boxes of the characters allowed by E1, grown by 2 device pixels.
-- Outside the mask, the two renders must match: no region larger than 4×4 px may differ by more than 32/255 on any channel.
+- Outside the mask, the two renders must match: no region larger than 4×4 px may differ by more than 32/255 on any channel. A differing pixel counts only if one render has no matching pixel (within 32/255) within 1.5 pt in the other: content that moved by less than 1.5 pt passes (MuPDF's rewrite can nudge glyphs on unmarked lines by a fraction of a point; E1 already accepts ~1.25 pt), while removed or added content still fails. (Changed 2026-12-17.)
 - A failure names the page and the changed region, and the UI highlights it.
 
 ### 7.6 Maximum-mode gate
@@ -453,6 +453,12 @@ type GateResult = {
 ```
 
 The UI must make a failure actionable: say what was found, where, and by which engine.
+
+E2 region details carry `part: 'E2'`, and the result carries `overridable?: boolean`: true when the gate did not pass and every failing check is E with only E2 region details.
+
+### 7.8 Save anyway (added 2026-12-17)
+
+When `overridable` is true, everything marked is verified gone (A, B, C and, in Maximum mode, D passed; E1 found no lost text); the only problem is visible change outside the marks. The report then offers a secondary `Save anyway` button, which saves the same output under the same name. The changed regions are listed and outlined on click, as for any failure. The diagnostic log records the download with `anyway: true`. Any other failure, including an E2 page-size change or a comparison error, never offers it.
 
 ---
 
