@@ -1,145 +1,100 @@
 # Lethe — setup on the main account
 
 Lethe is a single Mac app, `Lethe.app`. There's no server, no port and no background
-process. The `pygolab` account builds it and publishes it to `/Users/Shared/Lethe.app`;
-the main account checks that copy and installs it into its own `~/Applications`.
+process. The `pygolab` account builds it and publishes it to `/Users/Shared/Lethe.app`.
+On the main account, the install script checks that copy and installs it into your own
+`~/Applications`.
 
 You don't need the repo, GitHub access, Python, Node or npm on the main account. Don't
 run `npm install` or any build there.
 
-A copy of this file is published next to the app, as `/Users/Shared/Lethe-SETUP.md`,
-with the install script, `/Users/Shared/Lethe-install.sh`.
+Published next to the app:
+
+- `/Users/Shared/Lethe-install.sh`: the install script (`scripts/install-lethe.sh` in
+  the repo);
+- `/Users/Shared/Lethe-SETUP.md`: this file.
 
 ---
 
-## Install or update with the script (recommended)
+## First install
 
-`/Users/Shared/Lethe-install.sh` does the whole procedure below: copy, check, ask, swap,
-open. It stops and installs nothing if any check fails.
+In Terminal, on the main account:
 
-**Once, the first time:** read the script, then keep your own copy and run that one:
+**1. Read the script once** (recommended), so you know what you're running:
 
 ```sh
-less /Users/Shared/Lethe-install.sh          # read it (q to quit)
-mkdir -p ~/bin
-cp /Users/Shared/Lethe-install.sh ~/bin/lethe-install.sh
+less /Users/Shared/Lethe-install.sh
 ```
 
-Why your own copy: `/Users/Shared` is writable by the `pygolab` account, so a script run
-straight from there could be changed without you noticing, and the checks would mean
-nothing. Your copy only changes when you replace it. If a later build comes with a new
-version of the script, compare before replacing yours:
-`diff ~/bin/lethe-install.sh /Users/Shared/Lethe-install.sh`.
+Press `q` to quit.
 
-**Every install or update:** quit Lethe (⌘Q), then
+**2. Keep your own copy of it:**
+
+```sh
+mkdir -p ~/bin && cp /Users/Shared/Lethe-install.sh ~/bin/lethe-install.sh
+```
+
+**3. Run your copy:**
 
 ```sh
 bash ~/bin/lethe-install.sh
 ```
 
-It shows each check, the version and the CDHash, then asks `Install it? [y/N]`. Answer
-`y`. Don't run it with `sudo`.
+It prints each check with `ok`, then the version and the CDHash, then asks
+`Install it? [y/N]`. Type `y`. It installs `~/Applications/Lethe.app` and opens it.
 
-The manual steps below do exactly the same thing, if you'd rather run them by hand or
-want to know what each check means.
+If any line says **STOP**, nothing was installed: don't work around it, report what it
+said.
 
-## Install or update by hand (what the script does)
+**4. Keep Lethe in the Dock:** right-click its Dock icon → Options → Keep in Dock.
 
-Quit Lethe first if it's running (⌘Q). Then, in Terminal on the main account, run the
-three steps below. They're the same for the first install and for every update.
+Why your own copy: `/Users/Shared` is writable by the `pygolab` account, so a script run
+straight from there could be changed without you noticing, and its checks would mean
+nothing. Your copy in `~/bin` only changes when you replace it.
 
-### 1. Copy it
+Don't run the script with `sudo`.
 
-```sh
-mkdir -p ~/Applications
-rm -rf ~/Applications/Lethe.app.new
-ditto /Users/Shared/Lethe.app ~/Applications/Lethe.app.new
-```
+## Updates
 
-You check the copy, not the original, so nothing in `/Users/Shared` can change
-between your check and the app you run.
+After a new build is published on `pygolab`:
 
-### 2. Check the copy
+1. Quit Lethe (⌘Q).
+2. Run:
 
-```sh
-codesign --verify --deep --strict ~/Applications/Lethe.app.new && echo "signature OK"
-```
+   ```sh
+   bash ~/bin/lethe-install.sh
+   ```
 
-Expect: `signature OK`.
+   and type `y` when asked.
 
-```sh
-find ~/Applications/Lethe.app.new -type f -perm +111
-```
+That's all. The installed app is only replaced once the new copy has passed every
+check, so a failed update leaves your working Lethe as it was.
 
-Expect exactly one line, ending in `Contents/MacOS/Lethe`.
+If a build comes with a changed install script, compare before replacing your copy:
 
 ```sh
-find ~/Applications/Lethe.app.new -mindepth 1 \( -name "*.app" -o -name "*.xpc" -o -name "*.dylib" -o -name "*.framework" \)
+diff ~/bin/lethe-install.sh /Users/Shared/Lethe-install.sh
 ```
 
-Expect no output.
+No output means it's unchanged. If it changed, read the difference, then copy it again
+with step 2 of *First install*.
 
-```sh
-codesign -d --entitlements - ~/Applications/Lethe.app.new
-```
+## Opening Lethe day to day
 
-Expect exactly these four permissions (this is the real output of the current build):
-
-```
-[Dict]
-	[Key] com.apple.security.app-sandbox
-	[Value]
-		[Bool] true
-	[Key] com.apple.security.files.downloads.read-write
-	[Value]
-		[Bool] true
-	[Key] com.apple.security.files.user-selected.read-only
-	[Value]
-		[Bool] true
-	[Key] com.apple.security.network.client
-	[Value]
-		[Bool] true
-```
-
-What they mean:
-
-- **app-sandbox:** the app runs in the macOS App Sandbox.
-- **network.client:** needed by Apple's web view to load anything at all, even the
-  app's own pages. Lethe blocks the network itself (see *How Lethe stays offline*).
-- **files.user-selected.read-only:** it can read only the PDF you open or drop.
-- **files.downloads.read-write:** it can save the redacted copy to Downloads.
-
-If you see any other key, especially `network.server` or anything with
-`temporary-exception`, **stop**: don't install it.
-
-Optional: compare the fingerprint with the one `publish-local.sh` printed on
-`pygolab`. This catches a half-finished copy, nothing more.
-
-```sh
-codesign -dvvv ~/Applications/Lethe.app.new 2>&1 | grep CDHash
-```
-
-### 3. Swap it in
-
-```sh
-rm -rf ~/Applications/Lethe.app && mv ~/Applications/Lethe.app.new ~/Applications/Lethe.app
-open ~/Applications/Lethe.app
-```
-
-On the first install, keep it in the Dock: right-click its Dock icon → Options → Keep
-in Dock.
+Click it in the Dock. Nothing to run. Each session starts fresh: Lethe keeps nothing
+between sessions.
 
 ---
 
-## First run
+## First run checks
 
 1. **If macOS blocks the app** ("cannot be opened" or "unidentified developer"):
    right-click `~/Applications/Lethe.app` in Finder → Open → Open. This is needed
    at most once. (A copy made between accounts on the same Mac isn't marked as
    downloaded, so normally no prompt appears.)
 2. **Check the version:** click the **?** button. The help dialog ends with a line
-   like `Version 0.2.0+3119c27`; the part after `+` is the git commit it was built
-   from.
+   like `Version 0.2.0+f1f58ec`; the part after `+` is the git commit it was built
+   from, and should match the build published on `pygolab`.
 3. **One test redaction:** open a PDF you don't mind about (⌘O or drag it onto the
    window), mark some text, click **Redact & verify**, then **Download**. The copy
    lands in Downloads as `<name>_redacted.pdf` (or `<name>_redacted (1).pdf` if that
@@ -156,6 +111,39 @@ accessing its data, or "differs from the previous version"), allow it and tell t
 certificate fixes it (SPEC_B B3.1).
 
 ---
+
+## What the script checks
+
+For reference: the script runs these steps for you.
+
+1. **Copy** `/Users/Shared/Lethe.app` to `~/Applications/Lethe.app.new` (with `ditto`).
+   It checks the copy, not the original, so nothing in `/Users/Shared` can change
+   between the check and the app you run.
+2. **Check the copy:**
+   - **Signature** (`codesign --verify --deep --strict`): no file changed since the
+     app was signed on `pygolab`.
+   - **One executable,** `Contents/MacOS/Lethe`: no hidden extra programs.
+   - **No nested code:** no apps, helpers, services or libraries inside the bundle.
+   - **Exactly four permissions,** all `true`:
+     - `app-sandbox`: the app runs in the macOS App Sandbox;
+     - `network.client`: needed by Apple's web view to load anything at all, even the
+       app's own pages; Lethe blocks the network itself (see below);
+     - `files.user-selected.read-only`: it can read only the PDF you open or drop;
+     - `files.downloads.read-write`: it can save the redacted copy to Downloads.
+
+     Anything else, such as `network.server` or a `temporary-exception` key, stops the
+     install.
+3. **Show** the version and the CDHash (the app's fingerprint). You can compare the
+   CDHash with the one `publish-local.sh` printed on `pygolab`; it only catches a
+   half-finished or wrong copy.
+4. **Ask,** then replace `~/Applications/Lethe.app` with the checked copy and open it.
+
+To see the permissions yourself:
+`codesign -d --entitlements - ~/Applications/Lethe.app`.
+
+What the checks can't tell you: whether the app's code is honest. They prove the app
+has the intended permissions and arrived intact. The network blocking is tested on
+`pygolab` before every publish.
 
 ## How Lethe stays offline
 
@@ -176,26 +164,10 @@ Optional extra layer: an outbound firewall such as LuLu (free, open source) can 
 all of Lethe's connections at OS level. Lethe never needs the internet, so a
 "block all" rule for it is safe. (Not yet tested with Lethe.)
 
----
-
-## Only if you installed the old browser version
-
-Earlier there was a browser version served by `serve.py`. If you set that up, remove it
-after the new app works:
-
-```sh
-launchctl bootout gui/$(id -u)/com.lethe.serve
-rm ~/Library/LaunchAgents/com.lethe.serve.plist
-rm -r ~/Library/Application\ Support/Lethe
-```
-
-and remove the browser-installed Lethe app (Chrome: open it → ⋮ → Uninstall). If you
-never set it up, skip this section.
-
 ## Uninstall
 
 ```sh
-rm -rf ~/Applications/Lethe.app ~/Library/Containers/com.lethe.app
+rm -rf ~/Applications/Lethe.app ~/Library/Containers/com.lethe.app ~/bin/lethe-install.sh
 ```
 
 Then remove it from the Dock.
