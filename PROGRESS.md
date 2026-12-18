@@ -34,6 +34,8 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   editing" ✔ removed, editing continues from a result; NOT SAVED ✔ two causes fixed
   (round 2: MuPDF TJ shift, check E; round 3: PDFium page-size flooring, check B1);
   logging ✔; slowness: first-run delay fixed, waiting for logs from larger documents.
+- **Spec C (speed and memory): written, not started.** `SPEC_C.md` (2026-12-18) lists the
+  changes for an implementer, with measurements (log §17). No code changed yet.
 - **Logs received:** 4 in `/Users/Shared/Lethe-logs/` (read with
   `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
 - **Tests:** 121 unit/integration (Vitest, 34 fixtures), 4 Rust, 26 e2e (13 Chromium +
@@ -50,8 +52,11 @@ log, record problems and how they were solved, and rewrite **Next steps**.
    no fixture makes E2-only failures through the UI), retry the PDF that failed (round 3 build), check the coral highlight follows the
    pointer and that marking after a result just continues; use it on larger real PDFs; then send the log (`bash /Users/Shared/Lethe-send-logs.sh --clear`, see
    SETUP.md) and say which session was slow or failed.
-2. **pygolab, from that log:** confirm the TJ fix on the real document; find where time
-   goes on multi-page documents. Suspects, in order: check E renders every page twice at
+2. **pygolab:** implement `SPEC_C.md` in its C9 order (timing lines, text counting, Check E
+   pixel loop, page redraws, then the large-file items). One commit per item; do not publish
+   until the owner says.
+2a. **pygolab, from that log:** confirm the TJ fix on the real document; find where time
+   goes on multi-page documents (largely answered in log §17). Suspects, in order: check E renders every page twice at
    2× including pages without marks; workers restart on every open; the pixel checks.
 3. **Owner, still open from Spec B:** any prompt after an update (ad-hoc signing, B3.1),
    and the B6.4 smoke test (normal and Maximum mode, a NOT SAVED case, ⌘O and
@@ -532,3 +537,22 @@ Owner's log `20261217-234559` (build `df09590`):
    are gitignored. To redo the memory tests: `node .scratch/big.mjs .scratch/zz-big.pdf 17`
    (≈193 MB; 22 pages ≈ 250 MB, 24 ≈ 272 MB, 34 ≈ 386 MB), copy the spec into
    `tests/e2e/` and run it with `BIG=<path>`; the e2e specs expect paths as in §12–13.
+
+### 17. Speed review; `SPEC_C.md` written (2026-12-18)
+
+1. Read all of `src/` and the six owner logs (22 runs). No code changed.
+2. From the logs: on ordinary documents Check E (`unchanged`) is 60% of a run (1,510 of
+   2,438 ms on 35 pages); on the 184 MB file `structure` (13.3 s) and `unchanged` (11.3 s)
+   lead a 39 s run.
+3. Node benchmark on a generated 35-page text PDF (throwaway, not kept): text counting
+   grows with marks × pages. With 60 same-text marks: `searchList` 3.0 s,
+   `unmarkedDuplicates` 2.9 s after every mark change, and 13 s of counting on the UI
+   thread (before-counts 5.2 s, Check A 7.9 s). `bigDiffRegions` takes 24 ms per identical
+   A4 page; a plain byte comparison takes 7 ms. `bytesToLatin1` takes 884 ms per 40 MB.
+4. Also found by reading: `Doc.original` is never read; byte arguments to workers are
+   copied twice; MuPDF stream buffers are never freed; clean-up saves the file three times
+   where one is needed; the page bitmap is re-rendered on every mark change.
+5. Not explained: about 0.8 s between `clean` and `text-mupdf` on the first run of three
+   small sessions. `SPEC_C.md` C8 adds timing lines for it.
+6. Written up as `SPEC_C.md` (C2–C8, order in C9, acceptance in C12). Not committed.
+
