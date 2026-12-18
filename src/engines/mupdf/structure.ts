@@ -1,6 +1,6 @@
 // Check C: clean-file structure (§7.4, and the tighter Maximum-mode rules of §7.6).
 
-import { mupdf, allObjects, nameOf, pageObject, timeInto, type Stats } from './util';
+import { mupdf, allObjects, nameOf, pageObject, streamBytes, timeInto, withStream, type Stats } from './util';
 import { readPageContents } from './flatten';
 import { parseContent, resourceUse, IMAGE_ONLY_OPS, ContentSyntaxError } from '../../pdf/content';
 import { jpegHasForbiddenSegments, filterNames } from '../../pdf/jpeg';
@@ -323,7 +323,7 @@ export function checkStructure(bytes: Uint8Array, opts: StructureOptions, stats?
         const filters = filterNames(r.get('Filter'));
         if (!filters.includes('DCTDecode')) continue;
         if (filters.length !== 1) { fail({ message: `object ${num}: JPEG inside a filter chain cannot be inspected` }); continue; }
-        const has = jpegHasForbiddenSegments(ref.readRawStream().asUint8Array());
+        const has = withStream(ref, true, jpegHasForbiddenSegments);
         if (has === null) fail({ message: `object ${num}: JPEG stream could not be parsed` });
         else if (has) fail({ message: `object ${num}: JPEG still carries EXIF/XMP/IPTC metadata` });
       }
@@ -365,8 +365,8 @@ function unusedResources(doc: mupdf.PDFDocument, all: Array<[number, mupdf.PDFOb
     for (const k of ['SMask', 'Mask']) { const m = r.get(k); if (m.isIndirect()) markUsedObj(m); }
     const df = r.get('DescendantFonts');
     for (let i = 0; i < df.length; i++) markUsedObj(df.get(i));
-    if (nameOf(r.get('Subtype')) === 'Form') owner(o.readStream().asUint8Array().slice(), r.get('Resources'), n);
-    if (nameOf(r.get('Subtype')) === 'Type3') r.get('CharProcs').forEach((p) => owner(p.readStream().asUint8Array().slice(), r.get('Resources'), -1));
+    if (nameOf(r.get('Subtype')) === 'Form') owner(streamBytes(o), r.get('Resources'), n);
+    if (nameOf(r.get('Subtype')) === 'Type3') r.get('CharProcs').forEach((p) => owner(streamBytes(p), r.get('Resources'), -1));
   };
   const owner = (content: Uint8Array, res: mupdf.PDFObject, num: number) => {
     if (num > 0) { if (visitedOwners.has(num)) return; visitedOwners.add(num); }
@@ -385,7 +385,7 @@ function unusedResources(doc: mupdf.PDFDocument, all: Array<[number, mupdf.PDFOb
           continue;
         }
         if (cat === 'Pattern') {
-          if (o.isIndirect() && o.isStream()) { const pn = o.asIndirect(); if (!visitedOwners.has(pn)) { visitedOwners.add(pn); owner(o.readStream().asUint8Array().slice(), o.get('Resources'), -1); } }
+          if (o.isIndirect() && o.isStream()) { const pn = o.asIndirect(); if (!visitedOwners.has(pn)) { visitedOwners.add(pn); owner(streamBytes(o), o.get('Resources'), -1); } }
           continue;
         }
         markUsedObj(o);

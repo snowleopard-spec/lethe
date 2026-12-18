@@ -19,7 +19,7 @@ export class PdfiumEngine {
   private async open(key: string) {
     const bytes = this.docs.get(key);
     if (!bytes) throw new Error(`no document "${key}"`);
-    return this.lib.loadDocument(bytes.slice());
+    return this.lib.loadDocument(bytes); // the binding copies the bytes into its own heap
   }
 
   pageTexts(key: string): Promise<string[]> {

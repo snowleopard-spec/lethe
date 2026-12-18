@@ -5,7 +5,7 @@
 // deleted and marked-content property lists (which can carry ActualText) are dropped, so the
 // working copy the user marks contains exactly what is visible and nothing hidden.
 
-import { mupdf, openPdf, save, allObjects, nameOf, pageObject } from './util';
+import { mupdf, openPdf, save, allObjects, nameOf, pageObject, streamBytes } from './util';
 import { parseContent, rewriteMarkedContent, serialize, type Operand } from '../../pdf/content';
 
 export type OpenInfo = {
@@ -19,8 +19,8 @@ export function readPageContents(page: mupdf.PDFObject): Uint8Array {
   const c = page.get('Contents');
   const parts: Uint8Array[] = [];
   if (c.isArray()) {
-    for (let i = 0; i < c.length; i++) parts.push(c.get(i).readStream().asUint8Array().slice());
-  } else if (c.isStream()) parts.push(c.readStream().asUint8Array().slice());
+    for (let i = 0; i < c.length; i++) parts.push(streamBytes(c.get(i)));
+  } else if (c.isStream()) parts.push(streamBytes(c));
   let len = 0;
   for (const p of parts) len += p.length + 1;
   const out = new Uint8Array(len);
@@ -173,7 +173,7 @@ function unshareResources(doc: mupdf.PDFDocument): void {
 }
 
 export function inspectOriginal(original: Uint8Array): { needsPassword: boolean } {
-  const doc = new mupdf.PDFDocument(original.slice());
+  const doc = new mupdf.PDFDocument(original);
   const r = { needsPassword: doc.needsPassword() };
   doc.destroy?.();
   return r;
@@ -195,7 +195,7 @@ export function flatten(original: Uint8Array, password?: string): { working: Uin
     removed += r;
   }
   for (const obj of contentStreamObjects(doc)) {
-    const { bytes, removed: r } = rewriteOwner(doc, obj.readStream().asUint8Array().slice(), obj.get('Resources'), hiddenOC);
+    const { bytes, removed: r } = rewriteOwner(doc, streamBytes(obj), obj.get('Resources'), hiddenOC);
     obj.writeStream(bytes);
     removed += r;
   }

@@ -60,7 +60,7 @@ class Workers {
     const w = new Worker(new URL('../workers/mupdf.worker.ts', import.meta.url), { type: 'module', name: 'mupdf' });
     this.workers[0] = w;
     this.engines.mupdf = await connect<MupdfEngine>(w);
-    await this.engines.mupdf.load('working', working.slice());
+    await this.engines.mupdf.load('working', working); // copied by the call
   }
 
   terminate(): void {
@@ -75,7 +75,8 @@ const OUT_OF_MEMORY = /\b(malloc|realloc|calloc)\b.*\bfailed\b|out of memory/i;
 const LARGE_FILE = 64e6;
 const isOutOfMemory = (gate: GateResult) => gate.checks.some((c) => c.details.some((d) => OUT_OF_MEMORY.test(d.message)));
 
-type Doc = { name: string; original: Uint8Array; working: Uint8Array; pages: PageInfo[]; info: OpenInfo };
+/** The original file is not kept once the working copy exists (SPEC_C C5.1): it is never read again. */
+type Doc = { name: string; working: Uint8Array; pages: PageInfo[]; info: OpenInfo };
 type Result = { gate: GateResult; output: Uint8Array; name: string };
 /** How a save ended, from the app's download handler: the name in ~/Downloads and its size on disk. */
 type DownloadDone = { ok: boolean; name: string | null; bytes: number | null };
@@ -279,7 +280,7 @@ export class App {
       }
       const pages = await this.workers.engines.mupdf.pageInfos('working');
       if (!pages.length) throw new Error('This PDF has no pages.');
-      this.doc = { name: f.name, original: f.bytes, working: r.working, pages, info: r.info };
+      this.doc = { name: f.name, working: r.working, pages, info: r.info };
       this.mupdfRuns = 0;
       log('opened', {
         ms: Math.round(performance.now() - t0), pages: pages.length, bytes: f.bytes.length, workingBytes: r.working.length,
@@ -708,7 +709,8 @@ export class App {
     const override = anyway && this.phase === 'failed' && !r.gate.passed && r.gate.overridable === true;
     if (!ok && !override) return;
     log('download', { bytes: r.output.length, max: this.maximum, anyway: override });
-    const url = URL.createObjectURL(new Blob([r.output.slice().buffer], { type: 'application/pdf' }));
+    // Blob copies its parts: no extra copy of the output first.
+    const url = URL.createObjectURL(new Blob([r.output as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }));
     const a = h('a', { href: url, download: r.name });
     document.body.append(a);
     a.click();
@@ -819,7 +821,7 @@ export class App {
         const c = this.thumbs[i] ?? h('canvas');
         c.width = r.width;
         c.height = r.height;
-        c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(r.rgba), r.width, r.height), 0, 0);
+        c.getContext('2d')!.putImageData(new ImageData(r.rgba as Uint8ClampedArray<ArrayBuffer>, r.width, r.height), 0, 0);
         this.thumbs[i] = c;
       } catch { /* a page that will not render shows as blank paper */ }
     }
@@ -889,7 +891,7 @@ export class App {
     this.shownKey = key;
     this.renderCanvas.width = r.width;
     this.renderCanvas.height = r.height;
-    this.renderCanvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(r.rgba), r.width, r.height), 0, 0);
+    this.renderCanvas.getContext('2d')!.putImageData(new ImageData(r.rgba as Uint8ClampedArray<ArrayBuffer>, r.width, r.height), 0, 0);
     void this.pageChars(page); // ready before the first drag on this page
   }
 

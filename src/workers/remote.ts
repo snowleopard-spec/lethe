@@ -13,7 +13,9 @@ export function local<T extends object>(obj: T): Remote<T> {
     get(target, prop) {
       const v = (target as Record<string | symbol, unknown>)[prop];
       if (typeof v !== 'function') return v;
-      return async (...args: unknown[]) => (v as AnyFn).apply(target, args);
+      // Byte arrays are copied, as a worker call would (structured clone): the engine never
+      // shares the caller's buffer (SPEC_C C5.1, §7.1).
+      return async (...args: unknown[]) => (v as AnyFn).apply(target, args.map((a) => (a instanceof Uint8Array ? a.slice() : a)));
     },
   }) as unknown as Remote<T>;
 }

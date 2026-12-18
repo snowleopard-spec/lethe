@@ -1,6 +1,6 @@
 // §6.3–6.6: apply redactions, strip, prune, save; rasterise for Maximum mode.
 
-import { mupdf, openPdf, save, allObjects, nameOf, pageInfo, pageObject, randomId } from './util';
+import { mupdf, openPdf, save, allObjects, nameOf, pageInfo, pageObject, randomId, streamBytes, withStream } from './util';
 import { readPageContents, writePageContents, contentStreamObjects } from './flatten';
 import { parseContent, serialize, resourceUse, emptyUse, type ResourceUse } from '../../pdf/content';
 import { splitTJ } from '../../pdf/tj';
@@ -61,7 +61,7 @@ export function splitPageTextRuns(doc: mupdf.PDFDocument, page: mupdf.PDFPage): 
       const own = o.get('Resources');
       const formRes = own.isDictionary() ? own : res;
       try {
-        const r = splitTJ(parseContent(o.readStream().asUint8Array()), codeLengthIn(formRes));
+        const r = splitTJ(withStream(o, false, parseContent), codeLengthIn(formRes));
         if (r.changed) { ref.writeStream(serialize(r.ops)); changed += r.changed; }
       } catch { /* leave it */ }
       visit(formRes, depth + 1);
@@ -124,9 +124,9 @@ export function strip(doc: mupdf.PDFDocument): void {
     if (res.isDictionary()) res.delete('Properties');
     // JPEG APP1/APP13/COM segments.
     if (ref.isStream() && isDctOnly(o.get('Filter'))) {
-      const raw = ref.readRawStream().asUint8Array().slice();
-      const cleaned = stripJpegMetadata(raw);
-      if (cleaned !== raw) ref.writeRawStream(cleaned);
+      // Checked in MuPDF's buffer; copied only when a segment is removed (SPEC_C C5.2).
+      const cleaned = withStream(ref, true, (raw) => { const c = stripJpegMetadata(raw); return c === raw ? null : c; });
+      if (cleaned) ref.writeRawStream(cleaned);
     }
   }
 }
@@ -139,12 +139,12 @@ function owners(doc: mupdf.PDFDocument): Owner[] {
     const p = pageObject(doc, i);
     out.push({ content: readPageContents(p), resources: p.getInheritable('Resources') });
   }
-  for (const o of contentStreamObjects(doc)) out.push({ content: o.readStream().asUint8Array().slice(), resources: o.get('Resources') });
+  for (const o of contentStreamObjects(doc)) out.push({ content: streamBytes(o), resources: o.get('Resources') });
   for (const [, ref] of allObjects(doc)) {
     const f = ref.resolve();
     if (!f.isDictionary() || nameOf(f.get('Subtype')) !== 'Type3') continue;
     const procs = f.get('CharProcs');
-    procs.forEach((p) => out.push({ content: p.readStream().asUint8Array().slice(), resources: f.get('Resources') }));
+    procs.forEach((p) => out.push({ content: streamBytes(p), resources: f.get('Resources') }));
   }
   return out;
 }

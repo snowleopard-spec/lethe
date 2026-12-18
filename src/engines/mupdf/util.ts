@@ -35,7 +35,7 @@ export class NeedsPasswordError extends Error {
 }
 
 export function openPdf(bytes: Uint8Array, password?: string): mupdf.PDFDocument {
-  const doc = new mupdf.PDFDocument(bytes.slice());
+  const doc = new mupdf.PDFDocument(bytes); // MuPDF copies the bytes into its own heap
   if (doc.needsPassword()) {
     if (!password || !doc.authenticatePassword(password)) throw new NeedsPasswordError();
   }
@@ -47,6 +47,25 @@ export function save(doc: mupdf.PDFDocument, opts: string): Uint8Array {
   const out = buf.asUint8Array().slice();
   buf.destroy?.();
   return out;
+}
+
+/**
+ * Run `fn` on a stream's bytes, then free MuPDF's buffer at once instead of leaving it to
+ * garbage collection (SPEC_C C5.2). The bytes are a view into MuPDF's heap, valid only
+ * inside `fn`: make no MuPDF call there, and copy anything kept.
+ */
+export function withStream<T>(o: mupdf.PDFObject, raw: boolean, fn: (bytes: Uint8Array) => T): T {
+  const buf = raw ? o.readRawStream() : o.readStream();
+  try {
+    return fn(buf.asUint8Array());
+  } finally {
+    buf.destroy?.();
+  }
+}
+
+/** A copy of a stream's (decoded, or with `raw` undecoded) bytes; MuPDF's buffer is freed. */
+export function streamBytes(o: mupdf.PDFObject, raw = false): Uint8Array {
+  return withStream(o, raw, (b) => b.slice());
 }
 
 /**

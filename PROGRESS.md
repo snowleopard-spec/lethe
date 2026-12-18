@@ -34,7 +34,7 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   editing" ✔ removed, editing continues from a result; NOT SAVED ✔ two causes fixed
   (round 2: MuPDF TJ shift, check E; round 3: PDFium page-size flooring, check B1);
   logging ✔; slowness: first-run delay fixed, waiting for logs from larger documents.
-- **Spec C (speed and memory): in progress** (log §18). Done: C8 timing lines, C2 counting, C3 Check E, C6 redraws, C4 raw scan.
+- **Spec C (speed and memory): in progress** (log §18). Done: C8 timing lines, C2 counting, C3 Check E, C6 redraws, C4 raw scan, C5.1–C5.2 copies and buffers.
   Not published.
 - **Logs received:** 4 in `/Users/Shared/Lethe-logs/` (read with
   `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
@@ -645,6 +645,26 @@ Check E on 35 pages: diff 1,362 ms, chars 417 ms, render 324 ms.
    Rule 4's stream buffers are left to C5.2.
    Tests: new `tests/unit/raw-scan.test.ts` (old string version kept): every fixture and a
    MuPDF rewrite of each, the incremental fixture (2 `%%EOF`, `/Prev`), the spec's hand-made
-   cases plus a few more, and 3,000 random token mixtures. 461 / 5 / 30.
+   cases plus a few more, and 3,000 random token mixtures. 451 / 5 / 30.
    Benchmark: a 180 MB synthetic file of 1 MB binary streams: 5,874 → 161 ms.
+6. **C5.1–C5.2: whole-file copies and MuPDF buffers.** Removed: `Doc.original` (never read
+   after open); the `.slice()` on every byte argument to a worker call in `openDocument`,
+   `redactAndVerify` and `restartMupdf` (a worker call already copies); the copies before
+   `new mupdf.PDFDocument` (`openPdf`, `inspectOriginal`, `checkStructure`) and PDFium's
+   `loadDocument` (both copy into their own heap); the copy before `new Blob` and before
+   `new ImageData`. `local()` (Node tests) now copies `Uint8Array` arguments, so each engine
+   still gets its own copy there too (§7.1). New `withStream` / `streamBytes` in `util.ts`
+   free MuPDF's stream buffer at once; used at every `readStream`/`readRawStream`
+   (`flatten.ts`, `redact.ts`, `structure.ts`). `strip` checks each JPEG in MuPDF's buffer
+   and copies it only when a segment is removed.
+   Tests: new `tests/unit/remote.test.ts` (`local()` copies byte arrays). 452 / 5 / 30.
+   Large-file procedure (§12), regenerated `.scratch/zz-big.pdf` (193 MB, 17 pages), the
+   throwaway e2e spec copied in for the run and removed after, two runs in a row:
+   Chromium Verified, Verified (gate 6.4 s, then 5.9 s after the fresh-worker restart);
+   WebKit Verified, Verified (7.1 s, then 13.8 s). On 2026-12-17 the same procedure took
+   13–17 s a run, and the owner's app 39 s. Check C on this file: 0.1–0.7 s (owner's log:
+   13.3 s). Largest remaining parts: clean 1.6 s, Check E renders 1.2–2.2 s, pixels 1.3–1.5 s.
+   386 MB (34 pages, Chromium): still out of memory in the apply step (`realloc 367746783
+   bytes`, MuPDF's save), retried on a fresh worker, then the "split the file" message, as
+   before. Not reachable without a different save path. The 386 MB file was deleted.
 

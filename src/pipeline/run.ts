@@ -11,10 +11,12 @@ export type OpenResult = { ok: true; working: Uint8Array; info: OpenInfo } | { o
 
 /** §6.1: build the working copy and give each engine its own copy of it. */
 export async function openDocument(engines: Engines, original: Uint8Array, password?: string): Promise<OpenResult> {
-  const r = await engines.mupdf.flatten(original.slice(), password);
+  // No .slice() here: a worker call copies its arguments (structured clone), and the Node
+  // wrapper `local()` copies byte arrays, so each engine still gets its own copy (§7.1).
+  const r = await engines.mupdf.flatten(original, password);
   if ('error' in r) return { ok: false, reason: 'needs-password' };
-  await engines.pdfjs.load('working', r.working.slice());
-  await engines.pdfium.load('working', r.working.slice());
+  await engines.pdfjs.load('working', r.working);
+  await engines.pdfium.load('working', r.working);
   return { ok: true, working: r.working, info: r.info };
 }
 
@@ -83,8 +85,8 @@ export async function redactAndVerify(engines: Engines, marks: Mark[], opts: Run
     output = await engines.mupdf.rasterise({ maximum, dpi: opts.dpi, rasterFaults: opts.rasterFaults });
     onStep({ step: 'rasterise', state: 'done' });
   }
-  // Each engine gets its own copy of the output bytes (§7.1).
-  await timedStep(onTiming, 'load-output', () => Promise.all([engines.pdfjs.load('output', output.slice()), engines.pdfium.load('output', output.slice())]));
+  // Each engine gets its own copy of the output bytes (§7.1): the call copies them.
+  await timedStep(onTiming, 'load-output', () => Promise.all([engines.pdfjs.load('output', output), engines.pdfium.load('output', output)]));
 
   const gate = await runGate(engines, { marks, searchList, regions, mode: opts.mode, dpi: opts.dpi }, onStep, onTiming);
   return { output, gate, searchList };
