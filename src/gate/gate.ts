@@ -14,6 +14,8 @@ export type StepId =
 
 export type StepEvent = { step: StepId; state: 'active' | 'done' | 'failed' };
 export type OnStep = (e: StepEvent) => void;
+/** Timings for the diagnostic log: what, milliseconds. Numbers only. */
+export type OnTiming = (what: string, ms: number) => void;
 
 export const ENGINE_NAMES: Record<EngineId, string> = { mupdf: 'MuPDF', pdfjs: 'pdf.js', pdfium: 'PDFium' };
 
@@ -110,7 +112,7 @@ export type GateInput = {
   dpi: number;
 };
 
-export async function runGate(engines: Engines, input: GateInput, onStep: OnStep = () => {}): Promise<GateResult> {
+export async function runGate(engines: Engines, input: GateInput, onStep: OnStep = () => {}, onTiming: OnTiming = () => {}): Promise<GateResult> {
   const { marks, searchList, regions, mode } = input;
   const checks: CheckResult[] = [];
   let coverage: Record<string, EngineId[]> = {};
@@ -138,14 +140,17 @@ export async function runGate(engines: Engines, input: GateInput, onStep: OnStep
   // C: structure
   onStep({ step: 'structure', state: 'active' });
   const needles = [...new Set(searchList.map((e) => e.needle))];
-  const c = await guarded(() => engines.mupdf.checkC('output', needles, mode === 'maximum'), (e) => fail(`The file structure could not be read: ${e}`));
+  const cr = await guarded(() => engines.mupdf.checkC('output', needles, mode === 'maximum'), (e) => ({ details: fail(`The file structure could not be read: ${e}`), stats: {} as Record<string, number> }));
+  const c = cr.details;
+  for (const [k, ms] of Object.entries(cr.stats)) onTiming(`C.${k}`, Math.round(ms));
   checks.push(result('C', 'File structure', c, 'Clean file · no metadata, no hidden parts'));
   onStep({ step: 'structure', state: c.length ? 'failed' : 'done' });
 
   // E: nothing else changed (on the normal-mode redacted file in both modes)
   onStep({ step: 'unchanged', state: 'active' });
   const eKey = mode === 'normal' ? 'output' : 'intermediate';
-  const e = await guarded(() => engines.mupdf.checkE('working', eKey, regions), (err) => ({ e1: fail(`Comparison failed: ${err}`), e2: [] }));
+  const e = await guarded(() => engines.mupdf.checkE('working', eKey, regions), (err) => ({ e1: fail(`Comparison failed: ${err}`), e2: [] as GateDetail[], stats: {} as Record<string, number> }));
+  for (const [k, ms] of Object.entries(e.stats)) onTiming(`E.${k}`, Math.round(ms));
   const eDetails = [...e.e1, ...e.e2];
   checks.push(result('E', 'Nothing else changed', eDetails, 'Nothing else changed · text and pixels'));
   onStep({ step: 'unchanged', state: eDetails.length ? 'failed' : 'done' });

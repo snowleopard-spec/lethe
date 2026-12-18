@@ -198,7 +198,9 @@ export class App {
     if (!this.workers || !this.doc) return;
     const marks = this.marks.slice();
     try {
+      const t0 = performance.now();
       const d = await this.workers.engines.mupdf.unmarkedDuplicates('working', marks);
+      log('dup', { marks: marks.length, ms: Math.round(performance.now() - t0) });
       if (marks.length === this.marks.length) { this.duplicates = d; this.renderPanel(); }
     } catch { /* non-essential */ }
   }

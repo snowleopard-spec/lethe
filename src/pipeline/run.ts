@@ -2,7 +2,7 @@
 
 import type { GateResult, Mark, Mode, SearchListEntry } from '../model/types';
 import { countInTexts } from '../model/normalise';
-import { runGate, type OnStep } from '../gate/gate';
+import { runGate, type OnStep, type OnTiming } from '../gate/gate';
 import type { Engines } from './engines';
 import type { OpenInfo } from '../engines/mupdf/flatten';
 import type { RedactFaults, RasterFaults } from '../engines/mupdf/redact';
@@ -46,12 +46,18 @@ export type RunOptions = {
 
 export type RunResult = { output: Uint8Array; gate: GateResult; searchList: SearchListEntry[] };
 
-export async function redactAndVerify(engines: Engines, marks: Mark[], opts: RunOptions, onStep: OnStep = () => {}, onTiming?: (what: string, ms: number) => void): Promise<RunResult> {
+/** Time one awaited step for the log. */
+async function timedStep<T>(onTiming: OnTiming, what: string, fn: () => Promise<T>): Promise<T> {
+  const t0 = performance.now();
+  const r = await fn();
+  onTiming(what, Math.round(performance.now() - t0));
+  return r;
+}
+
+export async function redactAndVerify(engines: Engines, marks: Mark[], opts: RunOptions, onStep: OnStep = () => {}, onTiming: OnTiming = () => {}): Promise<RunResult> {
   const maximum = opts.mode === 'maximum';
-  const t0 = Date.now();
-  const searchList = await buildSearchList(engines, marks, opts.beforeKey ?? 'working');
-  onTiming?.('search-list', Date.now() - t0);
-  const regions = await engines.mupdf.regions(marks);
+  const searchList = await timedStep(onTiming, 'search-list', () => buildSearchList(engines, marks, opts.beforeKey ?? 'working'));
+  const regions = await timedStep(onTiming, 'regions', () => engines.mupdf.regions(marks));
 
   onStep({ step: 'redact', state: 'active' });
   await engines.mupdf.applyMarks(marks, opts.faults);
@@ -66,8 +72,8 @@ export async function redactAndVerify(engines: Engines, marks: Mark[], opts: Run
     onStep({ step: 'rasterise', state: 'done' });
   }
   // Each engine gets its own copy of the output bytes (§7.1).
-  await Promise.all([engines.pdfjs.load('output', output.slice()), engines.pdfium.load('output', output.slice())]);
+  await timedStep(onTiming, 'load-output', () => Promise.all([engines.pdfjs.load('output', output.slice()), engines.pdfium.load('output', output.slice())]));
 
-  const gate = await runGate(engines, { marks, searchList, regions, mode: opts.mode, dpi: opts.dpi }, onStep);
+  const gate = await runGate(engines, { marks, searchList, regions, mode: opts.mode, dpi: opts.dpi }, onStep, onTiming);
   return { output, gate, searchList };
 }

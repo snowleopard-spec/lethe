@@ -1,6 +1,6 @@
 // Check C: clean-file structure (§7.4, and the tighter Maximum-mode rules of §7.6).
 
-import { mupdf, allObjects, nameOf, pageObject } from './util';
+import { mupdf, allObjects, nameOf, pageObject, timeInto, type Stats } from './util';
 import { readPageContents } from './flatten';
 import { parseContent, resourceUse, IMAGE_ONLY_OPS, bytesToLatin1, ContentSyntaxError } from '../../pdf/content';
 import { jpegHasForbiddenSegments, filterNames } from '../../pdf/jpeg';
@@ -201,11 +201,11 @@ function rawStructure(bytes: Uint8Array, fail: Fail): void {
 
 export type StructureOptions = { maximum: boolean; needles: string[] };
 
-export function checkStructure(bytes: Uint8Array, opts: StructureOptions): GateDetail[] {
+export function checkStructure(bytes: Uint8Array, opts: StructureOptions, stats?: Stats): GateDetail[] {
   const out: GateDetail[] = [];
   const fail: Fail = (d) => { if (out.length < 200) out.push(d); };
-  rawStructure(bytes, fail);
-  const doc = new mupdf.PDFDocument(bytes.slice());
+  timeInto(stats, 'raw', () => rawStructure(bytes, fail));
+  const doc = timeInto(stats, 'open', () => new mupdf.PDFDocument(bytes.slice()));
   try {
     // Rule 2 (disallowed keys anywhere) and rule 5 (strings outside content streams).
     const strings: string[] = [];
@@ -222,57 +222,66 @@ export function checkStructure(bytes: Uint8Array, opts: StructureOptions): GateD
         });
       }
     };
-    scan(doc.getTrailer(), 'trailer', 0);
-    const all: Array<[number, mupdf.PDFObject]> = [...allObjects(doc)];
-    for (const [num, ref] of all) scan(ref, `object ${num}`, 0);
+    const all: Array<[number, mupdf.PDFObject]> = timeInto(stats, 'scan', () => {
+      scan(doc.getTrailer(), 'trailer', 0);
+      const objs: Array<[number, mupdf.PDFObject]> = [...allObjects(doc)];
+      for (const [num, ref] of objs) scan(ref, `object ${num}`, 0);
+      return objs;
+    });
 
     // Rule 3: allowlist walk from the trailer, then unreachable objects.
-    const w = new Walker(fail);
-    const trailer = doc.getTrailer();
-    trailer.forEach((v, k) => {
-      const key = String(k);
-      if (!ALLOW.trailer.has(key)) { fail({ message: `trailer: unexpected key /${key}` }); return; }
-      if (key === 'Info') {
-        if (v.isIndirect()) w.reached.add(v.asIndirect());
-        v.resolve().forEach((x, ik) => {
-          if (String(ik) !== 'Producer') fail({ message: `Info: key /${String(ik)} (only /Producer is allowed)` });
-          else w.visitData(x, 'Info/Producer');
-        });
-      } else if (key === 'Root') w.visit(v, 'catalog', 'catalog');
-    });
-    for (const [num, ref] of all) {
-      if (!w.reached.has(num)) {
-        const r = ref.resolve();
-        const t = nameOf(r.get('Type'));
-        if (t === 'XRef' || t === 'ObjStm') continue; // file plumbing, not content
-        fail({ message: `object ${num}: unreachable leftover object` });
+    timeInto(stats, 'walk', () => {
+      const w = new Walker(fail);
+      const trailer = doc.getTrailer();
+      trailer.forEach((v, k) => {
+        const key = String(k);
+        if (!ALLOW.trailer.has(key)) { fail({ message: `trailer: unexpected key /${key}` }); return; }
+        if (key === 'Info') {
+          if (v.isIndirect()) w.reached.add(v.asIndirect());
+          v.resolve().forEach((x, ik) => {
+            if (String(ik) !== 'Producer') fail({ message: `Info: key /${String(ik)} (only /Producer is allowed)` });
+            else w.visitData(x, 'Info/Producer');
+          });
+        } else if (key === 'Root') w.visit(v, 'catalog', 'catalog');
+      });
+      for (const [num, ref] of all) {
+        if (!w.reached.has(num)) {
+          const r = ref.resolve();
+          const t = nameOf(r.get('Type'));
+          if (t === 'XRef' || t === 'ObjStm') continue; // file plumbing, not content
+          fail({ message: `object ${num}: unreachable leftover object` });
+        }
       }
-    }
+    });
 
     // Rule 4: JPEG metadata segments.
-    for (const [num, ref] of all) {
-      const r = ref.resolve();
-      if (!ref.isStream()) continue;
-      const filters = filterNames(r.get('Filter'));
-      if (!filters.includes('DCTDecode')) continue;
-      if (filters.length !== 1) { fail({ message: `object ${num}: JPEG inside a filter chain cannot be inspected` }); continue; }
-      const has = jpegHasForbiddenSegments(ref.readRawStream().asUint8Array());
-      if (has === null) fail({ message: `object ${num}: JPEG stream could not be parsed` });
-      else if (has) fail({ message: `object ${num}: JPEG still carries EXIF/XMP/IPTC metadata` });
-    }
+    timeInto(stats, 'jpeg', () => {
+      for (const [num, ref] of all) {
+        const r = ref.resolve();
+        if (!ref.isStream()) continue;
+        const filters = filterNames(r.get('Filter'));
+        if (!filters.includes('DCTDecode')) continue;
+        if (filters.length !== 1) { fail({ message: `object ${num}: JPEG inside a filter chain cannot be inspected` }); continue; }
+        const has = jpegHasForbiddenSegments(ref.readRawStream().asUint8Array());
+        if (has === null) fail({ message: `object ${num}: JPEG stream could not be parsed` });
+        else if (has) fail({ message: `object ${num}: JPEG still carries EXIF/XMP/IPTC metadata` });
+      }
+    });
 
     // Rule 5: needles in any remaining string.
-    if (opts.needles.length && strings.length) {
-      const mapped = strings.map((s) => normaliseMapped(s));
-      for (const n of opts.needles) {
-        if (countInPages(mapped, n).count > 0) fail({ message: 'A marked term was found in the file outside page content (metadata or another string)' });
+    timeInto(stats, 'strings', () => {
+      if (opts.needles.length && strings.length) {
+        const mapped = strings.map((s) => normaliseMapped(s));
+        for (const n of opts.needles) {
+          if (countInPages(mapped, n).count > 0) fail({ message: 'A marked term was found in the file outside page content (metadata or another string)' });
+        }
       }
-    }
+    });
 
     // Rule 6: every font, image and form XObject used by some content stream.
-    unusedResources(doc, all, fail);
+    timeInto(stats, 'resources', () => unusedResources(doc, all, fail));
 
-    if (opts.maximum) maximumRules(doc, all, fail);
+    if (opts.maximum) timeInto(stats, 'maximum', () => maximumRules(doc, all, fail));
   } catch (e) {
     if (e instanceof ContentSyntaxError) fail({ message: `A content stream could not be parsed: ${e.message}` });
     else throw e;

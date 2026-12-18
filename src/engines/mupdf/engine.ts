@@ -1,7 +1,7 @@
 // The MuPDF engine as one object. Runs inside the MuPDF worker in the app, and directly in Node
 // for the test suite. Documents are held as bytes under a key ('working', 'output', ...).
 
-import { mupdf, openPdf, pageInfo, pageChars, charsToWords, mappedFromChars, textFromChars, renderPage, toRGBA, NeedsPasswordError } from './util';
+import { type Stats, mupdf, openPdf, pageInfo, pageChars, charsToWords, mappedFromChars, textFromChars, renderPage, toRGBA, NeedsPasswordError } from './util';
 import { flatten, inspectOriginal, type OpenInfo } from './flatten';
 import { applyStage, cleanStage, rasterise, type RedactFaults, type RasterFaults } from './redact';
 import { checkB1, checkB2, checkB3, checkE, checkD } from './checks';
@@ -284,13 +284,17 @@ export class MupdfEngine {
     };
   }
 
-  checkC(key: string, needles: string[], maximum: boolean): GateDetail[] {
-    return checkStructure(this.get(key), { maximum, needles });
+  /** Check C, with milliseconds per part for the log. */
+  checkC(key: string, needles: string[], maximum: boolean): { details: GateDetail[]; stats: Stats } {
+    const stats: Stats = {};
+    return { details: checkStructure(this.get(key), { maximum, needles }, stats), stats };
   }
 
-  checkE(beforeKey: string, afterKey: string, regions: MarkRegion[]): { e1: GateDetail[]; e2: GateDetail[] } {
+  /** Check E, with milliseconds per part for the log. */
+  checkE(beforeKey: string, afterKey: string, regions: MarkRegion[]): { e1: GateDetail[]; e2: GateDetail[]; stats: Stats } {
     const a = this.open(beforeKey), b = this.open(afterKey);
-    return checkE(a, b, regions);
+    const stats: Stats = {};
+    return { ...checkE(a, b, regions, 2, stats), stats };
   }
 
   checkD(redactedKey: string, rasterKey: string, dpi: number): GateDetail[] {

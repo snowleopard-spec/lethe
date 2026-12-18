@@ -324,7 +324,10 @@ test('the diagnostic log has timings and gate details but no document text or fi
   const lines: string[] = await page.evaluate(() => (window as unknown as { __lines: string[] }).__lines);
   const all = lines.join('\n');
   const events = new Set(lines.map((l) => JSON.parse(l).ev));
-  for (const ev of ['start', 'workers-start', 'open', 'opened', 'render', 'chars', 'find', 'apply', 'mark-geometry', 'step', 'gate', 'gate-detail', 'download']) expect(events, ev).toContain(ev);
+  for (const ev of ['start', 'workers-start', 'open', 'opened', 'render', 'chars', 'find', 'apply', 'mark-geometry', 'step', 'gate', 'gate-detail', 'download', 'dup', 'timing']) expect(events, ev).toContain(ev);
+  // SPEC_C C8: where a run's time goes, numbers only.
+  const timings = new Set(lines.map((l) => JSON.parse(l)).filter((l) => l.ev === 'timing').map((l) => l.what));
+  for (const what of ['search-list', 'regions', 'load-output', 'E.chars', 'E.render', 'E.diff', 'C.raw', 'C.walk', 'C.jpeg', 'C.resources']) expect(timings, what).toContain(what);
   expect(all).not.toContain(SECRET);
   expect(all).not.toContain('SECRET');
   expect(all).not.toMatch(/01-plain|24-vector|\.pdf/);

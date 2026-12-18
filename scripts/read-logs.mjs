@@ -53,6 +53,8 @@ for (const [id, ev] of sessions) {
   console.log(`  chars:  ${stats(ev.filter((x) => x.ev === 'chars' || x.ev === 'words').map((x) => x.ms))}`);
   const late = ev.filter((x) => x.ev === 'chars-late' || x.ev === 'words-late');
   if (late.length) console.log(`  page text arrived after a drag started: ${late.length}×`);
+  const dups = ev.filter((x) => x.ev === 'dup');
+  if (dups.length) console.log(`  dup:    ${stats(dups.map((x) => x.ms))} (max ${Math.max(...dups.map((x) => x.marks))} marks)`);
   const finds = ev.filter((x) => x.ev === 'find');
   if (finds.length) console.log(`  find:   ${stats(finds.map((x) => x.ms))}`);
   for (const a of ev.filter((x) => x.ev === 'apply')) {
@@ -61,8 +63,11 @@ for (const [id, ev] of sessions) {
     const g = after.find((x) => x.ev === 'gate' || x.ev === 'apply-error');
     const steps = after.slice(0, g ? after.indexOf(g) : undefined).filter((x) => x.ev === 'step');
     console.log(`  apply (${a.mode}${a.dpi ? ` ${a.dpi} dpi` : ''}, ${a.pages} pages, ${a.text} text + ${a.area} box marks):`);
-    const sl = after.slice(0, g ? after.indexOf(g) : undefined).find((x) => x.ev === 'timing' && x.what === 'search-list');
+    const timings = after.slice(0, g ? after.indexOf(g) : undefined).filter((x) => x.ev === 'timing');
+    const sl = timings.find((x) => x.what === 'search-list');
     if (sl) console.log(`    before counts (search list): ${sl.ms} ms`);
+    const other = timings.filter((x) => x.what !== 'search-list');
+    if (other.length) console.log(`    timings: ${other.map((x) => `${x.what} ${x.ms}`).join(' · ')} ms`);
     console.log(`    steps: ${steps.map((s) => `${s.step}${s.state === 'failed' ? '✗' : ''} ${s.ms}`).join(' · ')} ms`);
     if (g?.ev === 'gate') console.log(`    gate: ${g.passed ? 'PASSED' : `FAILED (${g.failed})`} in ${g.ms} ms`);
     if (g?.ev === 'apply-error') console.log(`    error: ${g.error}`);

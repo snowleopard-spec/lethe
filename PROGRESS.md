@@ -34,8 +34,8 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   editing" ✔ removed, editing continues from a result; NOT SAVED ✔ two causes fixed
   (round 2: MuPDF TJ shift, check E; round 3: PDFium page-size flooring, check B1);
   logging ✔; slowness: first-run delay fixed, waiting for logs from larger documents.
-- **Spec C (speed and memory): written, not started.** `SPEC_C.md` (2026-12-18) lists the
-  changes for an implementer, with measurements (log §17). No code changed yet.
+- **Spec C (speed and memory): in progress** (log §18). Done: C8 timing lines.
+  Not published.
 - **Logs received:** 4 in `/Users/Shared/Lethe-logs/` (read with
   `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
 - **Tests:** 121 unit/integration (Vitest, 34 fixtures), 4 Rust, 26 e2e (13 Chromium +
@@ -555,4 +555,27 @@ Owner's log `20261217-234559` (build `df09590`):
 5. Not explained: about 0.8 s between `clean` and `text-mupdf` on the first run of three
    small sessions. `SPEC_C.md` C8 adds timing lines for it.
 6. Written up as `SPEC_C.md` (C2–C8, order in C9, acceptance in C12). Not committed.
+
+### 18. Building Spec C (2026-12-18)
+
+Baseline before any change (all green): `npm test` 128, `cargo test` 5, `npm run e2e` 28.
+Benchmark (scratch, Node, not kept): the generated 35-page document of `SPEC_C.md` C2,
+normal mode, after warming the verifiers as the app does.
+
+| Marks ("fox", one per line) | search list | unmarked duplicates | Check E | whole run |
+|---|---|---|---|---|
+| 3 | 653 ms | 246 ms | 2,449 ms | 4,270 ms |
+| 60 | 12,153 ms | 4,318 ms | 2,748 ms | 26,764 ms |
+
+With 60 marks about 11 s of the run is Check A's counting on the UI thread (not a step).
+Check E on 35 pages: diff 1,362 ms, chars 417 ms, render 324 ms.
+
+1. **C8 timing lines.** `redactAndVerify` logs `timing` `regions` and `load-output`;
+   Check C and Check E return millisecond totals per part (`C.raw/open/scan/walk/jpeg/
+   strings/resources/maximum`, `E.chars/render/diff`), logged as `timing` lines via a new
+   `onTiming` argument of `runGate`; `dup` (marks, ms) after each duplicate count.
+   `checkStructure` keeps its return type (optional `stats` out-parameter), so tests are
+   unchanged. `read-logs.mjs` prints the new lines; the e2e log test requires them.
+   Problem: summed float timings printed as `416.7999…`; rounded when logged.
+   Tests: 128 / 5 / 28.
 

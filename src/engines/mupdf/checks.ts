@@ -1,6 +1,6 @@
 // Checks B (B1–B3), D and E run with MuPDF (§7.3, §7.5, §7.6).
 
-import { mupdf, pageChars, renderPage } from './util';
+import { mupdf, pageChars, renderPage, timeInto, type Stats } from './util';
 import type { Char, GateDetail, Matrix, PdfQuad } from '../../model/types';
 import type { MarkRegion } from '../../model/regions';
 import { apply, invert, quadBBox, quadCenter, quadsIntersect, rectToQuad, insideDistance, rectsIntersect } from '../../model/geometry';
@@ -230,7 +230,7 @@ export type EResult = { e1: GateDetail[]; e2: GateDetail[] };
  */
 export const E2_SHIFT_PT = 1.5;
 
-export function checkE(working: mupdf.PDFDocument, output: mupdf.PDFDocument, regions: MarkRegion[], scale = 2): EResult {
+export function checkE(working: mupdf.PDFDocument, output: mupdf.PDFDocument, regions: MarkRegion[], scale = 2, stats?: Stats): EResult {
   const e1: GateDetail[] = [], e2: GateDetail[] = [];
   const pages = byPage(regions);
   const n = working.countPages();
@@ -240,8 +240,8 @@ export function checkE(working: mupdf.PDFDocument, output: mupdf.PDFDocument, re
   }
   for (let page = 0; page < n; page++) {
     const list = pages.get(page) ?? [];
-    const before = pageChars(working, page);
-    const after = pageChars(output, page);
+    const before = timeInto(stats, 'chars', () => pageChars(working, page));
+    const after = timeInto(stats, 'chars', () => pageChars(output, page));
     const missing = missingChars(before, after);
     const allowed = allowedRemovals(before, missing, list);
     const lost = missing.filter((i) => !allowed.has(i));
@@ -256,8 +256,8 @@ export function checkE(working: mupdf.PDFDocument, output: mupdf.PDFDocument, re
       }
     }
     // E2: pixels outside marks and explained glyph boxes must not change.
-    const ra = renderPage(working, page, scale);
-    const rb = renderPage(output, page, scale);
+    const ra = timeInto(stats, 'render', () => renderPage(working, page, scale));
+    const rb = timeInto(stats, 'render', () => renderPage(output, page, scale));
     if (Math.abs(ra.width - rb.width) > 1 || Math.abs(ra.height - rb.height) > 1) {
       e2.push({ page, message: `${fmt(page)}: page size changed` });
       continue;
@@ -265,8 +265,8 @@ export function checkE(working: mupdf.PDFDocument, output: mupdf.PDFDocument, re
     const quads: PdfQuad[] = [];
     for (const reg of list) quads.push(...reg.box);
     for (const i of allowed) quads.push(before[i].quad);
-    const mask = buildMask(ra.width, ra.height, scale, quads, 2);
-    for (const d of bigDiffRegions(ra, rb, mask, 32, 4, Math.round(E2_SHIFT_PT * scale)).slice(0, 5)) {
+    const diffs = timeInto(stats, 'diff', () => bigDiffRegions(ra, rb, buildMask(ra.width, ra.height, scale, quads, 2), 32, 4, Math.round(E2_SHIFT_PT * scale)));
+    for (const d of diffs.slice(0, 5)) {
       e2.push({ page, part: 'E2', engine: 'mupdf', region: d.rect, message: `${fmt(page)}: content outside the marks changed (${Math.round(d.rect.x1 - d.rect.x0)}×${Math.round(d.rect.y1 - d.rect.y0)} pt area)` });
     }
   }

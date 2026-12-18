@@ -20,6 +20,16 @@ export { mupdf };
   }
 }
 
+/** Milliseconds per part of a check (C, E), for the diagnostic log (numbers only). */
+export type Stats = Record<string, number>;
+
+/** Add the time `fn` takes to `stats[key]`. */
+export function timeInto<T>(stats: Stats | undefined, key: string, fn: () => T): T {
+  if (!stats) return fn();
+  const t0 = performance.now();
+  try { return fn(); } finally { stats[key] = (stats[key] ?? 0) + performance.now() - t0; }
+}
+
 export class NeedsPasswordError extends Error {
   constructor() { super('needs-password'); }
 }
