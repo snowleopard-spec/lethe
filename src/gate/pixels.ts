@@ -55,48 +55,90 @@ export function buildMask(width: number, height: number, scale: number, quads: P
 export type DiffRegion = { rect: PdfRect; pixels: number };
 
 /**
+ * Which rows of two rasters with the same layout differ in any byte (1 = differs). Compares
+ * 32-bit words where both buffers allow it, bytes elsewhere (SPEC_C C3). Null if no row
+ * differs.
+ */
+function differingRows(a: Raster, b: Raster): Uint8Array | null {
+  const rowBytes = a.width * a.n, h = a.height;
+  const da = a.data, db = b.data;
+  const rows = new Uint8Array(h);
+  let any = false;
+  const aligned = da.byteOffset % 4 === 0 && db.byteOffset % 4 === 0;
+  const wa = aligned ? new Uint32Array(da.buffer, da.byteOffset, da.byteLength >>> 2) : null;
+  const wb = aligned ? new Uint32Array(db.buffer, db.byteOffset, db.byteLength >>> 2) : null;
+  for (let y = 0; y < h; y++) {
+    const s = y * rowBytes, e = s + rowBytes;
+    let i = s, same = true;
+    if (wa && wb) {
+      const ws = (s + 3) >>> 2, we = e >>> 2;
+      for (; i < ws * 4 && i < e; i++) if (da[i] !== db[i]) { same = false; break; }
+      if (same) {
+        for (let k = ws; k < we; k++) if (wa[k] !== wb[k]) { same = false; break; }
+        if (same) for (i = Math.max(i, we * 4); i < e; i++) if (da[i] !== db[i]) { same = false; break; }
+      }
+    } else {
+      for (; i < e; i++) if (da[i] !== db[i]) { same = false; break; }
+    }
+    if (!same) { rows[y] = 1; any = true; }
+  }
+  return any ? rows : null;
+}
+
+/**
  * Connected regions (8-neighbour) of pixels differing by more than `threshold` on any channel,
  * outside the mask, whose bounding box is larger than `maxSize`×`maxSize` device pixels.
  * Rect is returned in page units.
- */
-/**
- * Regions where two renders differ. With `shift` > 0, a differing pixel only counts if one
- * side has no matching pixel within `shift` pixels in the other render: content that moved
- * by less than that passes, content that was removed or added still fails.
+ *
+ * With `shift` > 0, a differing pixel only counts if one side has no matching pixel within
+ * `shift` pixels in the other render: content that moved by less than that passes, content
+ * that was removed or added still fails.
+ *
+ * When both rasters have the same layout, rows that are byte-identical are skipped: a pixel
+ * can only count if it differs, so this changes no result (SPEC_C C3).
  */
 export function bigDiffRegions(a: Raster, b: Raster, mask: Uint8Array | null, threshold = 32, maxSize = 4, shift = 0): DiffRegion[] {
   const w = Math.min(a.width, b.width), h = Math.min(a.height, b.height);
-  const diff = new Uint8Array(w * h);
-  const px = (r: Raster, x: number, y: number, c: number) => r.data[(y * r.width + x) * r.n + (r.n < 3 ? 0 : c)];
+  let rows: Uint8Array | null = null;
+  if (a.width === b.width && a.height === b.height && a.n === b.n) {
+    rows = differingRows(a, b);
+    if (!rows) return [];
+  }
+  const ad = a.data, bd = b.data, an = a.n, bn = b.n, aw = a.width, bw = b.width;
+  // Channel stride within a pixel: 0 for grey (always channel 0), 1 for RGB(A).
+  const ac = an < 3 ? 0 : 1, bc = bn < 3 ? 0 : 1;
   /** Whether `from`'s pixel (x, y) has a match within `shift` pixels in `to`. */
-  const matchNear = (from: Raster, to: Raster, x: number, y: number) => {
+  const matchNear = (fd: Raster['data'], fw: number, fn: number, fc: number, td: Raster['data'], tw: number, tn: number, tc: number, x: number, y: number) => {
+    const of = (y * fw + x) * fn;
+    const f0 = fd[of], f1 = fd[of + fc], f2 = fd[of + 2 * fc];
     for (let dy = -shift; dy <= shift; dy++) {
       const ny = y + dy;
       if (ny < 0 || ny >= h) continue;
       for (let dx = -shift; dx <= shift; dx++) {
         const nx = x + dx;
         if (nx < 0 || nx >= w) continue;
-        let same = true;
-        for (let c = 0; c < 3 && same; c++) if (Math.abs(px(from, x, y, c) - px(to, nx, ny, c)) > threshold) same = false;
-        if (same) return true;
+        const ot = (ny * tw + nx) * tn;
+        if (Math.abs(f0 - td[ot]) <= threshold && Math.abs(f1 - td[ot + tc]) <= threshold && Math.abs(f2 - td[ot + 2 * tc]) <= threshold) return true;
       }
     }
     return false;
   };
+  let diff: Uint8Array | null = null;
   for (let y = 0; y < h; y++) {
+    if (rows && !rows[y]) continue;
+    const ra = y * aw, rb = y * bw;
     for (let x = 0; x < w; x++) {
-      if (mask && mask[y * a.width + x]) continue;
-      const oa = (y * a.width + x) * a.n, ob = (y * b.width + x) * b.n;
-      const ga = a.n < 3, gb = b.n < 3;
-      for (let c = 0; c < 3; c++) {
-        const va = a.data[oa + (ga ? 0 : c)], vb = b.data[ob + (gb ? 0 : c)];
-        if (Math.abs(va - vb) > threshold) {
-          if (!shift || !matchNear(a, b, x, y) || !matchNear(b, a, x, y)) diff[y * w + x] = 1;
-          break;
+      if (mask && mask[ra + x]) continue;
+      const oa = (ra + x) * an, ob = (rb + x) * bn;
+      if (Math.abs(ad[oa] - bd[ob]) > threshold || Math.abs(ad[oa + ac] - bd[ob + bc]) > threshold || Math.abs(ad[oa + 2 * ac] - bd[ob + 2 * bc]) > threshold) {
+        if (!shift || !matchNear(ad, aw, an, ac, bd, bw, bn, bc, x, y) || !matchNear(bd, bw, bn, bc, ad, aw, an, ac, x, y)) {
+          diff ??= new Uint8Array(w * h);
+          diff[y * w + x] = 1;
         }
       }
     }
   }
+  if (!diff) return [];
   const out: DiffRegion[] = [];
   const stack: number[] = [];
   for (let i = 0; i < diff.length; i++) {
@@ -125,13 +167,19 @@ export function bigDiffRegions(a: Raster, b: Raster, mask: Uint8Array | null, th
   return out;
 }
 
-/** Mean absolute per-channel difference, in 0..255 units. */
+/** Mean absolute per-channel difference, in 0..255 units. Identical rows add 0 and are skipped. */
 export function meanAbsDiff(a: Raster, b: Raster): number {
   const w = Math.min(a.width, b.width), h = Math.min(a.height, b.height);
+  const rows = a.width === b.width && a.height === b.height && a.n === b.n ? differingRows(a, b) : undefined;
+  const ad = a.data, bd = b.data, an = a.n, bn = b.n;
+  const ac = an < 3 ? 0 : 1, bc = bn < 3 ? 0 : 1;
   let sum = 0;
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const oa = (y * a.width + x) * a.n, ob = (y * b.width + x) * b.n;
-    for (let c = 0; c < 3; c++) sum += Math.abs(a.data[oa + (a.n < 3 ? 0 : c)] - b.data[ob + (b.n < 3 ? 0 : c)]);
+  for (let y = 0; y < h; y++) {
+    if (rows === null || (rows && !rows[y])) continue; // identical rows add 0
+    for (let x = 0; x < w; x++) {
+      const oa = (y * a.width + x) * an, ob = (y * b.width + x) * bn;
+      sum += Math.abs(ad[oa] - bd[ob]) + Math.abs(ad[oa + ac] - bd[ob + bc]) + Math.abs(ad[oa + 2 * ac] - bd[ob + 2 * bc]);
+    }
   }
   return sum / (w * h * 3);
 }

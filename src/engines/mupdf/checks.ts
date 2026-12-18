@@ -2,15 +2,11 @@
 
 import { mupdf, pageChars, renderPage, timeInto, type Stats } from './util';
 import type { Char, GateDetail, Matrix, PdfQuad } from '../../model/types';
-import type { MarkRegion } from '../../model/regions';
+import { groupByPage, type MarkRegion } from '../../model/regions';
 import { apply, invert, quadBBox, quadCenter, quadsIntersect, rectToQuad, insideDistance, rectsIntersect } from '../../model/geometry';
 import { countNotBlack, buildMask, bigDiffRegions, meanAbsDiff } from '../../gate/pixels';
 
-const byPage = (regions: MarkRegion[]) => {
-  const m = new Map<number, MarkRegion[]>();
-  for (const r of regions) m.set(r.page, [...(m.get(r.page) ?? []), r]);
-  return m;
-};
+const byPage = groupByPage<MarkRegion>;
 
 const fmt = (n: number) => `page ${n + 1}`;
 
@@ -171,27 +167,35 @@ export function checkB3(doc: mupdf.PDFDocument, regions: MarkRegion[]): GateDeta
 
 // ---------- Check E ----------
 
-function charKey(c: Char): string {
-  const [x, y] = quadCenter(c.quad);
-  return `${c.c}|${Math.round(x * 2)}|${Math.round(y * 2)}`;
-}
-
-/** Characters of `before` with no counterpart in `after` (same char, centre within ~0.5 pt). */
+/**
+ * Characters of `before` with no counterpart in `after` (same char, centre within ~0.5 pt).
+ *
+ * The pool is keyed by character, then x cell, then y cell (cells of 0.5 pt, Math.round of
+ * twice the centre). Nested maps instead of "c|x|y" strings (SPEC_C C3): Map keys compare
+ * with SameValueZero, so -0/0 and NaN behave as they did in the strings.
+ */
 export function missingChars(before: Char[], after: Char[]): number[] {
-  const pool = new Map<string, number>();
+  const pool = new Map<string, Map<number, Map<number, number>>>();
   for (const c of after) {
-    const [x, y] = quadCenter(c.quad);
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-      const k = `${c.c}|${Math.round(x * 2) + dx}|${Math.round(y * 2) + dy}`;
-      pool.set(k, (pool.get(k) ?? 0) + 1);
+    const q = c.quad;
+    const x = Math.round(((q[0] + q[2] + q[4] + q[6]) / 4) * 2), y = Math.round(((q[1] + q[3] + q[5] + q[7]) / 4) * 2);
+    let byX = pool.get(c.c);
+    if (!byX) { byX = new Map(); pool.set(c.c, byX); }
+    for (let dx = -1; dx <= 1; dx++) {
+      let byY = byX.get(x + dx);
+      if (!byY) { byY = new Map(); byX.set(x + dx, byY); }
+      for (let dy = -1; dy <= 1; dy++) byY.set(y + dy, (byY.get(y + dy) ?? 0) + 1);
     }
   }
   const missing: number[] = [];
   for (let i = 0; i < before.length; i++) {
-    if (/\s/.test(before[i].c)) continue;
-    const k = charKey(before[i]);
-    const n = pool.get(k) ?? 0;
-    if (n > 0) pool.set(k, n - 1);
+    const c = before[i];
+    if (/\s/.test(c.c)) continue;
+    const q = c.quad;
+    const x = Math.round(((q[0] + q[2] + q[4] + q[6]) / 4) * 2), y = Math.round(((q[1] + q[3] + q[5] + q[7]) / 4) * 2);
+    const byY = pool.get(c.c)?.get(x);
+    const n = byY?.get(y) ?? 0;
+    if (n > 0) byY!.set(y, n - 1);
     else missing.push(i);
   }
   return missing;
@@ -230,7 +234,15 @@ export type EResult = { e1: GateDetail[]; e2: GateDetail[] };
  */
 export const E2_SHIFT_PT = 1.5;
 
-export function checkE(working: mupdf.PDFDocument, output: mupdf.PDFDocument, regions: MarkRegion[], scale = 2, stats?: Stats): EResult {
+/**
+ * `beforeChars` / `afterChars` give each page's characters (the engine passes its cache, so
+ * text already extracted for marking and Check A is not extracted again; SPEC_C C3).
+ */
+export function checkE(
+  working: mupdf.PDFDocument, output: mupdf.PDFDocument, regions: MarkRegion[], scale = 2, stats?: Stats,
+  beforeChars: (page: number) => Char[] = (p) => pageChars(working, p),
+  afterChars: (page: number) => Char[] = (p) => pageChars(output, p),
+): EResult {
   const e1: GateDetail[] = [], e2: GateDetail[] = [];
   const pages = byPage(regions);
   const n = working.countPages();
@@ -240,15 +252,15 @@ export function checkE(working: mupdf.PDFDocument, output: mupdf.PDFDocument, re
   }
   for (let page = 0; page < n; page++) {
     const list = pages.get(page) ?? [];
-    const before = timeInto(stats, 'chars', () => pageChars(working, page));
-    const after = timeInto(stats, 'chars', () => pageChars(output, page));
-    const missing = missingChars(before, after);
-    const allowed = allowedRemovals(before, missing, list);
+    const before = timeInto(stats, 'chars', () => beforeChars(page));
+    const after = timeInto(stats, 'chars', () => afterChars(page));
+    const missing = timeInto(stats, 'text', () => missingChars(before, after));
+    const allowed = timeInto(stats, 'text', () => allowedRemovals(before, missing, list));
     const lost = missing.filter((i) => !allowed.has(i));
     if (lost.length) {
       // Group lost characters by line for a readable message.
       const byLine = new Map<number, number[]>();
-      for (const i of lost) byLine.set(before[i].line, [...(byLine.get(before[i].line) ?? []), i]);
+      for (const i of lost) { const l = byLine.get(before[i].line); if (l) l.push(i); else byLine.set(before[i].line, [i]); }
       for (const idx of byLine.values()) {
         let r = quadBBox(before[idx[0]].quad);
         for (const i of idx) { const b = quadBBox(before[i].quad); r = { x0: Math.min(r.x0, b.x0), y0: Math.min(r.y0, b.y0), x1: Math.max(r.x1, b.x1), y1: Math.max(r.y1, b.y1) }; }

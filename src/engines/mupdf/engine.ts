@@ -322,7 +322,7 @@ export class MupdfEngine {
   checkE(beforeKey: string, afterKey: string, regions: MarkRegion[]): { e1: GateDetail[]; e2: GateDetail[]; stats: Stats } {
     const a = this.open(beforeKey), b = this.open(afterKey);
     const stats: Stats = {};
-    return { ...checkE(a, b, regions, 2, stats), stats };
+    return { ...checkE(a, b, regions, 2, stats, (p) => this.chars(beforeKey, p), (p) => this.chars(afterKey, p)), stats };
   }
 
   checkD(redactedKey: string, rasterKey: string, dpi: number): GateDetail[] {

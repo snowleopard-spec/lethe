@@ -8,7 +8,7 @@ import { stripJpegMetadata, isDctOnly } from '../../pdf/jpeg';
 import type { Mark, PdfQuad } from '../../model/types';
 import { quadBBox } from '../../model/geometry';
 
-import { markGeometry, type MarkRegion } from '../../model/regions';
+import { groupByPage, markGeometry, type MarkRegion } from '../../model/regions';
 
 function addRedact(page: mupdf.PDFPage, quads: PdfQuad[]): void {
   const annot = page.createAnnotation('Redact');
@@ -21,11 +21,7 @@ function addRedact(page: mupdf.PDFPage, quads: PdfQuad[]): void {
   annot.setRect([r.x0, r.y0, r.x1, r.y1]);
 }
 
-function byPage(regions: MarkRegion[]): Map<number, MarkRegion[]> {
-  const m = new Map<number, MarkRegion[]>();
-  for (const r of regions) m.set(r.page, [...(m.get(r.page) ?? []), r]);
-  return m;
-}
+const byPage = groupByPage<MarkRegion>;
 
 /** Code length in bytes for a font resource, or null when it isn't fixed (non-Identity CMaps). */
 function codeLengthIn(resources: mupdf.PDFObject): (font: string) => 1 | 2 | null {

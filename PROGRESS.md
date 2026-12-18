@@ -34,7 +34,7 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   editing" ✔ removed, editing continues from a result; NOT SAVED ✔ two causes fixed
   (round 2: MuPDF TJ shift, check E; round 3: PDFium page-size flooring, check B1);
   logging ✔; slowness: first-run delay fixed, waiting for logs from larger documents.
-- **Spec C (speed and memory): in progress** (log §18). Done: C8 timing lines, C2 counting.
+- **Spec C (speed and memory): in progress** (log §18). Done: C8 timing lines, C2 counting, C3 Check E.
   Not published.
 - **Logs received:** 4 in `/Users/Shared/Lethe-logs/` (read with
   `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
@@ -600,4 +600,26 @@ Check E on 35 pages: diff 1,362 ms, chars 417 ms, render 324 ms.
    26,764 → 3,911 ms. 3 marks: 4,270 → 3,627 ms (now mostly Check E).
    Not done: the optional ASCII fast path (C2.8); preparing the three engines' texts is now
    about 160 ms of the search list. Revisit after C3.
+3. **C3: Check E.** `bigDiffRegions` and `meanAbsDiff` (`gate/pixels.ts`) first find the rows
+   that differ (32-bit words where both buffers are 4-byte aligned, bytes elsewhere) and run
+   the unchanged per-pixel rule on those rows only; identical pages return `[]` without
+   allocating the diff map. Channel reads are direct instead of through a closure. Different
+   layouts (Check D's RGB against grey) take the general path. `checkE` takes each page's
+   characters from the engine's cache (`working` from marking, `output` from Check A)
+   instead of extracting both again. The two `byPage` helpers are now `groupByPage`.
+   Problem: after that the step was still 887 ms against 476 ms of render + diff. A new
+   `E.text` timing showed E1's `missingChars` at 454 ms (13 ms a page of 4,200 characters):
+   it built nine `"c|x|y"` strings per output character. Now nested maps (character → x cell
+   → y cell); Map keys compare with SameValueZero, so `-0`/`0` and `NaN` behave as the
+   strings did. 454 → 159 ms. (An addition to the spec, same result.)
+   Tests: new `tests/unit/pixels-diff.test.ts` (old functions kept; 200 random cases over
+   sizes, grey/RGB/RGBA and mixed layouts, unaligned buffers, masks, shift 0/3, thresholds;
+   different sizes; empty rasters) and `tests/unit/missing-chars.test.ts` (every fixture page
+   against moved, removed, duplicated and shuffled copies; -0, NaN, huge coordinates).
+   404 / 5 / 28.
+   Benchmark, 3 marks: `unchanged` 2,729 → 674 ms (render 350, diff 163, text 159, chars 0);
+   whole run 3,627 → 1,662 ms. 60 marks: 3,911 → 1,746 ms.
+   Left as it is: with 60 marks on one page `E.text` is 262 ms (E1's per-mark scan of the
+   page's characters); a bounding-box shortcut there would change the result for fully
+   degenerate quads, so not done.
 
