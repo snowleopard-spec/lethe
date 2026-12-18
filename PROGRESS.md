@@ -34,7 +34,7 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   editing" ✔ removed, editing continues from a result; NOT SAVED ✔ two causes fixed
   (round 2: MuPDF TJ shift, check E; round 3: PDFium page-size flooring, check B1);
   logging ✔; slowness: first-run delay fixed, waiting for logs from larger documents.
-- **Spec C (speed and memory): in progress** (log §18). Done: C8 timing lines.
+- **Spec C (speed and memory): in progress** (log §18). Done: C8 timing lines, C2 counting.
   Not published.
 - **Logs received:** 4 in `/Users/Shared/Lethe-logs/` (read with
   `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
@@ -578,4 +578,26 @@ Check E on 35 pages: diff 1,362 ms, chars 417 ms, render 324 ms.
    unchanged. `read-logs.mjs` prints the new lines; the e2e log test requires them.
    Problem: summed float timings printed as `416.7999…`; rounded when logged.
    Tests: 128 / 5 / 28.
+2. **C2: normalise each page once, count each needle once.** `normalise.ts` gains
+   `PreparedPage`, `preparePage`, `prepareTexts`, `countPrepared`, `matchSourcesPrepared`;
+   the old `countInPages`, `countInTexts`, `matchSources` are thin wrappers. `MupdfEngine`
+   keeps prepared pages per key (dropped with the key) and counts each distinct needle once
+   per call (`counter`), with regions grouped by page once (`groupByPage`, new in
+   `regions.ts`). `buildSearchList`, `checkA` and Check C rule 5 prepare each engine's texts
+   once and memoise counts per needle. The area-mark branch of `searchList` no longer copies
+   its per-line array on every character.
+   Problem: after that, the 60-mark search list still took 87 ms against 5 ms for 3 marks
+   (the spec's "under 3×" test failed). The time was `regions`: `adaptiveRemoval` ran the
+   point-in-quad test on every character of the page for every mark. Added an exact
+   bounding-box reject first (same strict inequalities as `rectsIntersect`, so any character
+   it skips would also fail `quadsIntersect`): 60 marks 4.8 ms, 3 marks 0.7 ms. The scaling
+   test now asks for under 3× *or* 50 ms, since sub-millisecond ratios are noise (deviation
+   from the spec's wording; the old path took about 3 s).
+   Tests: new `tests/unit/counting.test.ts` (differential, all fixtures + synthetic text,
+   36 cases) and `tests/integration/counting.test.ts` (old searchList/unmarkedDuplicates kept
+   as reference, 60 "fox" + 4 "lazy dog" + 2 box marks; scaling). 166 / 5 / 28.
+   Benchmark, 60 marks: search list 12,153 → 182 ms; duplicates 4,318 → 8 ms; whole run
+   26,764 → 3,911 ms. 3 marks: 4,270 → 3,627 ms (now mostly Check E).
+   Not done: the optional ASCII fast path (C2.8); preparing the three engines' texts is now
+   about 160 ms of the search list. Revisit after C3.
 

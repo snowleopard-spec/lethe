@@ -1,7 +1,7 @@
 // §6 orchestration: open → working copy; marks → search list → redact → clean → gate.
 
 import type { GateResult, Mark, Mode, SearchListEntry } from '../model/types';
-import { countInTexts } from '../model/normalise';
+import { countPrepared, prepareTexts, type PreparedPage } from '../model/normalise';
 import { runGate, type OnStep, type OnTiming } from '../gate/gate';
 import type { Engines } from './engines';
 import type { OpenInfo } from '../engines/mupdf/flatten';
@@ -27,9 +27,21 @@ export async function buildSearchList(engines: Engines, marks: Mark[], key = 'wo
     engines.pdfium.pageTexts(key).catch(() => null),
   ]);
   if (!list.length) return list;
+  // Normalise each engine's pages once, and count each distinct needle once (SPEC_C C2).
+  const counter = (texts: string[] | null) => {
+    if (!texts) return () => 0;
+    const pages: PreparedPage[] = prepareTexts(texts);
+    const memo = new Map<string, number>();
+    return (needle: string) => {
+      let n = memo.get(needle);
+      if (n === undefined) { n = countPrepared(pages, needle).count; memo.set(needle, n); }
+      return n;
+    };
+  };
+  const countPj = counter(pj), countPf = counter(pf);
   for (const e of list) {
-    e.before.pdfjs = pj ? countInTexts(pj, e.needle) : 0;
-    e.before.pdfium = pf ? countInTexts(pf, e.needle) : 0;
+    e.before.pdfjs = countPj(e.needle);
+    e.before.pdfium = countPf(e.needle);
   }
   return list;
 }

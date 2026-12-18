@@ -44,7 +44,14 @@ export function adaptiveRemoval(q: PdfQuad, chars: Array<{ quad: PdfQuad }>, min
   if (h < 1e-6) return q;
   const t = (x: number, y: number) => ((x - ux) * vx + (y - uy) * vy) / (h * h);
   let top = TEXT_INSET, bottom = TEXT_INSET;
+  // Cheap reject first (SPEC_C C2): a character whose bounding box misses the quad's cannot
+  // intersect it, so quadsIntersect below would skip it anyway.
+  const qx0 = Math.min(q[0], q[2], q[4], q[6]), qx1 = Math.max(q[0], q[2], q[4], q[6]);
+  const qy0 = Math.min(q[1], q[3], q[5], q[7]), qy1 = Math.max(q[1], q[3], q[5], q[7]);
   for (const c of chars) {
+    const k = c.quad;
+    if (Math.max(k[0], k[2], k[4], k[6]) <= qx0 || Math.min(k[0], k[2], k[4], k[6]) >= qx1 ||
+        Math.max(k[1], k[3], k[5], k[7]) <= qy0 || Math.min(k[1], k[3], k[5], k[7]) >= qy1) continue;
     const cx = (c.quad[0] + c.quad[2] + c.quad[4] + c.quad[6]) / 4;
     const cy = (c.quad[1] + c.quad[3] + c.quad[5] + c.quad[7]) / 4;
     if (insideDistance(q, cx, cy) > 0) continue; // a character of the marked line
@@ -66,4 +73,15 @@ export function adaptiveRemoval(q: PdfQuad, chars: Array<{ quad: PdfQuad }>, min
     lerp(q[4], q[0], bottom), lerp(q[5], q[1], bottom),
     lerp(q[6], q[2], bottom), lerp(q[7], q[3], bottom),
   ];
+}
+
+/** Items grouped by their `page`, in first-seen page order and original order within a page. */
+export function groupByPage<T extends { page: number }>(items: T[]): Map<number, T[]> {
+  const m = new Map<number, T[]>();
+  for (const it of items) {
+    const l = m.get(it.page);
+    if (l) l.push(it);
+    else m.set(it.page, [it]);
+  }
+  return m;
 }

@@ -7,8 +7,8 @@ import { applyStage, cleanStage, rasterise, type RedactFaults, type RasterFaults
 import { checkB1, checkB2, checkB3, checkE, checkD } from './checks';
 import { checkStructure } from './structure';
 import type { Char, GateDetail, Mark, PageInfo, PdfQuad, SearchListEntry, Word } from '../../model/types';
-import { markRegions, type MarkRegion } from '../../model/regions';
-import { countInPages, matchSources, normalise } from '../../model/normalise';
+import { groupByPage, markRegions, type MarkRegion } from '../../model/regions';
+import { countPrepared, matchSourcesPrepared, normalise, preparePage, type PreparedPage } from '../../model/normalise';
 import { invert, quadsIntersect, transformQuad } from '../../model/geometry';
 
 export type FindHit = { page: number; quads: PdfQuad[]; text: string };
@@ -18,6 +18,8 @@ export type RedactOptions = { maximum: boolean; dpi: 200 | 300; faults?: RedactF
 export class MupdfEngine {
   private docs = new Map<string, Uint8Array>();
   private charCache = new Map<string, Char[]>();
+  /** Every page of a key, normalised and prepared for counting (SPEC_C C2); dropped with the key. */
+  private preparedCache = new Map<string, PreparedPage[]>();
   /**
    * One parsed document per key, opened on first use and kept until the key changes.
    * Re-opening per call copied the whole file into MuPDF's 2 GB heap each time, and loaded
@@ -29,6 +31,7 @@ export class MupdfEngine {
   private drop(key: string): void {
     this.parsed.get(key)?.destroy?.();
     this.parsed.delete(key);
+    this.preparedCache.delete(key);
     for (const k of [...this.charCache.keys()]) if (k.startsWith(key + ':')) this.charCache.delete(k);
   }
 
@@ -55,6 +58,7 @@ export class MupdfEngine {
     for (const k of [...this.parsed.keys()]) this.drop(k);
     this.docs.clear();
     this.charCache.clear();
+    this.preparedCache.clear();
   }
 
   get(key: string): Uint8Array {
@@ -70,6 +74,17 @@ export class MupdfEngine {
       this.parsed.set(key, d);
     }
     return d;
+  }
+
+  /** All pages of `key`, prepared for counting, built once per key. */
+  private prepared(key: string): PreparedPage[] {
+    let p = this.preparedCache.get(key);
+    if (!p) {
+      const n = this.open(key).countPages();
+      p = Array.from({ length: n }, (_, i) => preparePage(mappedFromChars(this.chars(key, i))));
+      this.preparedCache.set(key, p);
+    }
+    return p;
   }
 
   private chars(key: string, page: number): Char[] {
@@ -145,14 +160,14 @@ export class MupdfEngine {
     const needle = normalise(term);
     if (!needle) return [];
     const infos = this.pageInfos(key);
+    const pages = this.prepared(key);
     const hits: FindHit[] = [];
     for (let p = 0; p < infos.length; p++) {
       const chars = this.chars(key, p);
-      const mapped = mappedFromChars(chars);
-      const { count, variant } = countInPages([mapped], needle);
+      const { count, variant } = countPrepared([pages[p]], needle);
       if (!count) continue;
       const inv = invert(infos[p].transform);
-      for (const src of matchSources(mapped, needle, variant)) {
+      for (const src of matchSourcesPrepared(pages[p], needle, variant)) {
         const idx = src.filter((i) => i >= 0).sort((a, b) => a - b);
         if (!idx.length) continue;
         const quads: PdfQuad[] = [];
@@ -174,31 +189,43 @@ export class MupdfEngine {
    * Count matches of `needle` in `key` that intersect any mark's removal geometry (markedCount),
    * and the total (before['mupdf']).
    */
-  private markedAndTotal(key: string, needle: string, regions: MarkRegion[]): { total: number; marked: number } {
-    const n = this.pageCount(key);
-    const pages = Array.from({ length: n }, (_, p) => mappedFromChars(this.chars(key, p)));
-    const { count, variant } = countInPages(pages, needle);
+  private markedAndTotal(key: string, needle: string, regionsByPage: Map<number, MarkRegion[]>): { total: number; marked: number } {
+    const pages = this.prepared(key);
+    const { count, variant } = countPrepared(pages, needle);
     let marked = 0;
-    for (let p = 0; p < n; p++) {
-      const regs = regions.filter((r) => r.page === p);
-      if (!regs.length) continue;
+    for (const [p, regs] of regionsByPage) {
+      if (p < 0 || p >= pages.length) continue;
       const chars = this.chars(key, p);
-      for (const src of matchSources(pages[p], needle, variant)) {
+      for (const src of matchSourcesPrepared(pages[p], needle, variant)) {
         if (src.some((i) => i >= 0 && regs.some((r) => r.removal.some((q) => quadsIntersect(chars[i].quad, q))))) marked++;
       }
     }
     return { total: count, marked };
   }
 
+  /**
+   * markedAndTotal depends only on the needle and the full region list, not on the mark:
+   * a counter that computes it once per distinct needle for one call (SPEC_C C2).
+   */
+  private counter(key: string, regions: MarkRegion[]): (needle: string) => { total: number; marked: number } {
+    const byPage = groupByPage(regions);
+    const memo = new Map<string, { total: number; marked: number }>();
+    return (needle) => {
+      let r = memo.get(needle);
+      if (!r) { r = this.markedAndTotal(key, needle, byPage); memo.set(needle, r); }
+      return r;
+    };
+  }
+
   /** "Also appears N times unmarked" per text mark (§4.2). */
   unmarkedDuplicates(key: string, marks: Mark[]): Record<string, number> {
-    const regions = this.regions(marks, key);
+    const count = this.counter(key, this.regions(marks, key));
     const out: Record<string, number> = {};
     for (const m of marks) {
       if (m.kind !== 'text') continue;
       const needle = normalise(m.text);
       if (!needle) continue;
-      const { total, marked } = this.markedAndTotal(key, needle, regions);
+      const { total, marked } = count(needle);
       out[m.id] = Math.max(0, total - marked);
     }
     return out;
@@ -210,6 +237,7 @@ export class MupdfEngine {
    */
   searchList(key: string, marks: Mark[]): SearchListEntry[] {
     const regions = this.regions(marks, key);
+    const count = this.counter(key, regions);
     const entries: SearchListEntry[] = [];
     for (const m of marks) {
       const needles = new Map<string, SearchListEntry['source']>();
@@ -221,7 +249,7 @@ export class MupdfEngine {
         const chars = this.chars(key, m.page);
         const under = chars.map((c, i) => ({ c, i })).filter(({ c }) => reg.removal.some((q) => quadsIntersect(c.quad, q)));
         const byLine = new Map<number, Char[]>();
-        for (const { c } of under) byLine.set(c.line, [...(byLine.get(c.line) ?? []), c]);
+        for (const { c } of under) { const l = byLine.get(c.line); if (l) l.push(c); else byLine.set(c.line, [c]); }
         for (const line of byLine.values()) {
           const text = line.map((c) => c.c).join('');
           const phrase = normalise(text);
@@ -231,7 +259,7 @@ export class MupdfEngine {
         }
       }
       for (const [needle, source] of needles) {
-        const { total, marked } = this.markedAndTotal(key, needle, regions);
+        const { total, marked } = count(needle);
         entries.push({ markId: m.id, needle, source, markedCount: marked, before: { mupdf: total, pdfjs: 0, pdfium: 0 } });
       }
     }

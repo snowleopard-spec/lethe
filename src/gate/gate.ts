@@ -3,7 +3,7 @@
 
 import type { CheckResult, EngineId, GateDetail, GateResult, Mark, Mode, SearchListEntry } from '../model/types';
 import { ENGINES } from '../model/types';
-import { countInTexts } from '../model/normalise';
+import { countPrepared, prepareTexts } from '../model/normalise';
 import type { MarkRegion } from '../model/regions';
 import type { Engines } from '../pipeline/engines';
 
@@ -48,6 +48,19 @@ export function checkA(
     const a = after[e];
     if ('error' in a) details.push({ engine: e, message: `${ENGINE_NAMES[e]} could not read the redacted file: ${a.error}` });
   }
+  // Each engine's output pages normalised once; each distinct needle counted once (SPEC_C C2).
+  const counters = {} as Record<EngineId, (needle: string) => number>;
+  for (const e of ENGINES) {
+    const a = after[e];
+    if ('error' in a) continue;
+    const pages = prepareTexts(a);
+    const memo = new Map<string, number>();
+    counters[e] = (needle) => {
+      let n = memo.get(needle);
+      if (n === undefined) { n = countPrepared(pages, needle).count; memo.set(needle, n); }
+      return n;
+    };
+  }
   const coverage: Record<string, EngineId[]> = {};
   const pageOf = new Map(marks.map((m) => [m.id, m.page]));
   let minVerified = 3;
@@ -56,9 +69,8 @@ export function checkA(
     const verifying = ENGINES.filter((e) => entry.before[e] > 0 && entry.before[e] === entry.before.mupdf);
     const expectedAfter = entry.before.mupdf - entry.markedCount;
     for (const e of ENGINES) {
-      const a = after[e];
-      if ('error' in a) continue;
-      const n = countInTexts(a, entry.needle);
+      if ('error' in after[e]) continue;
+      const n = counters[e](entry.needle);
       if (verifying.includes(e) && n > expectedAfter) {
         details.push({ page, markId: entry.markId, engine: e, message: `${ENGINE_NAMES[e]} still finds "${entry.needle}" (${n} found, ${expectedAfter} expected)` });
       } else if (expectedAfter === 0 && n > 0) {

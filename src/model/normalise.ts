@@ -91,14 +91,30 @@ export function findAll(hay: string, needle: string): number[] {
 export type CountResult = { count: number; variant: number };
 
 /**
- * Occurrences of an already-normalised `needle` across pages. Each variant is summed over all
- * pages (matches never span pages); the occurrence count is the largest variant total.
+ * A page ready for counting: its four haystack variants (index-aligned with
+ * haystackVariants), built once so that many needles can be counted without normalising
+ * the page again (SPEC_C C2).
  */
-export function countInPages(pages: Mapped[], needle: string): CountResult {
+export type PreparedPage = Mapped[];
+
+export function preparePage(m: Mapped): PreparedPage {
+  return haystackVariants(m);
+}
+
+/** Normalise and prepare plain page texts (pdf.js, PDFium, strings in the file). */
+export function prepareTexts(pages: string[]): PreparedPage[] {
+  return pages.map((p) => preparePage(normaliseMapped(p)));
+}
+
+/**
+ * Occurrences of an already-normalised `needle` across prepared pages. Each variant is
+ * summed over all pages (matches never span pages); the occurrence count is the largest
+ * variant total.
+ */
+export function countPrepared(pages: PreparedPage[], needle: string): CountResult {
   const needles = needleVariants(needle);
   const totals = [0, 0, 0, 0];
-  for (const page of pages) {
-    const hv = haystackVariants(page);
+  for (const hv of pages) {
     for (let v = 0; v < 4; v++) totals[v] += findAll(hv[v].text, needles[v]).length;
   }
   let best = 0;
@@ -106,19 +122,27 @@ export function countInPages(pages: Mapped[], needle: string): CountResult {
   return { count: totals[best], variant: best };
 }
 
-export function countInTexts(pages: string[], needle: string): number {
-  return countInPages(pages.map((p) => normaliseMapped(p)), needle).count;
-}
-
-/**
- * Matches in one page for a given variant, as lists of source indexes (one list per match).
- */
-export function matchSources(page: Mapped, needle: string, variant: number): number[][] {
-  const hv = haystackVariants(page)[variant];
+/** Matches in one prepared page for a given variant, as lists of source indexes (one list per match). */
+export function matchSourcesPrepared(page: PreparedPage, needle: string, variant: number): number[][] {
+  const hv = page[variant];
   const nv = needleVariants(needle)[variant];
   return findAll(hv.text, nv).map((start) => {
     const s = new Set<number>();
     for (let i = start; i < start + nv.length; i++) s.add(hv.map[i]);
     return [...s];
   });
+}
+
+/** Occurrences of an already-normalised `needle` across pages. See countPrepared. */
+export function countInPages(pages: Mapped[], needle: string): CountResult {
+  return countPrepared(pages.map(preparePage), needle);
+}
+
+export function countInTexts(pages: string[], needle: string): number {
+  return countPrepared(prepareTexts(pages), needle).count;
+}
+
+/** Matches in one page for a given variant. See matchSourcesPrepared. */
+export function matchSources(page: Mapped, needle: string, variant: number): number[][] {
+  return matchSourcesPrepared(preparePage(page), needle, variant);
 }

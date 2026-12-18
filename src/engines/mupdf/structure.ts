@@ -4,7 +4,7 @@ import { mupdf, allObjects, nameOf, pageObject, timeInto, type Stats } from './u
 import { readPageContents } from './flatten';
 import { parseContent, resourceUse, IMAGE_ONLY_OPS, bytesToLatin1, ContentSyntaxError } from '../../pdf/content';
 import { jpegHasForbiddenSegments, filterNames } from '../../pdf/jpeg';
-import { normaliseMapped, countInPages } from '../../model/normalise';
+import { countPrepared, prepareTexts } from '../../model/normalise';
 import type { GateDetail } from '../../model/types';
 
 export const DISALLOWED = new Set([
@@ -271,9 +271,9 @@ export function checkStructure(bytes: Uint8Array, opts: StructureOptions, stats?
     // Rule 5: needles in any remaining string.
     timeInto(stats, 'strings', () => {
       if (opts.needles.length && strings.length) {
-        const mapped = strings.map((s) => normaliseMapped(s));
+        const prepared = prepareTexts(strings);
         for (const n of opts.needles) {
-          if (countInPages(mapped, n).count > 0) fail({ message: 'A marked term was found in the file outside page content (metadata or another string)' });
+          if (countPrepared(prepared, n).count > 0) fail({ message: 'A marked term was found in the file outside page content (metadata or another string)' });
         }
       }
     });
