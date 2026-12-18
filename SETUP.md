@@ -126,7 +126,7 @@ capped at about 10 MB (it rotates to `lethe.1.log` at 5 MB).
    at most once. (A copy made between accounts on the same Mac isn't marked as
    downloaded, so normally no prompt appears.)
 2. **Check the version:** click the **?** button. The help dialog ends with a line
-   like `Version 0.2.0+f1f58ec`; the part after `+` is the git commit it was built
+   like `Version 1.0.0+f1f58ec`; the part after `+` is the git commit it was built
    from, and should match the build published on `pygolab`.
 3. **One test redaction:** open a PDF you don't mind about (⌘O or drag it onto the
    window), mark some text, click **Redact & verify**, then **Download**. The copy
