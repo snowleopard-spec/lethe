@@ -2,7 +2,7 @@
 
 import { mupdf, allObjects, nameOf, pageObject, timeInto, type Stats } from './util';
 import { readPageContents } from './flatten';
-import { parseContent, resourceUse, IMAGE_ONLY_OPS, bytesToLatin1, ContentSyntaxError } from '../../pdf/content';
+import { parseContent, resourceUse, IMAGE_ONLY_OPS, ContentSyntaxError } from '../../pdf/content';
 import { jpegHasForbiddenSegments, filterNames } from '../../pdf/jpeg';
 import { countPrepared, prepareTexts } from '../../model/normalise';
 import type { GateDetail } from '../../model/types';
@@ -191,12 +191,73 @@ class Walker {
   }
 }
 
+const ascii = (t: string) => Uint8Array.from(t, (c) => c.charCodeAt(0));
+const KW_STREAM = ascii('stream'), KW_ENDSTREAM = ascii('endstream'), KW_EOF = ascii('%%EOF'), KW_PREV = ascii('/Prev');
+
+/** Whether `pat` occurs in `b` at `at`. */
+function at(b: Uint8Array, i: number, pat: Uint8Array): boolean {
+  if (i + pat.length > b.length) return false;
+  for (let k = 0; k < pat.length; k++) if (b[i + k] !== pat[k]) return false;
+  return true;
+}
+
+/** First index ≥ `from` where `pat` occurs, or -1 (native search for the first byte). */
+function find(b: Uint8Array, pat: Uint8Array, from: number): number {
+  for (let i = b.indexOf(pat[0], from); i >= 0; i = b.indexOf(pat[0], i + 1)) if (at(b, i, pat)) return i;
+  return -1;
+}
+
+const isWord = (c: number) => (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x5f;
+
+/**
+ * The file's syntax outside stream bodies: how many `%%EOF` markers, and whether a `/Prev`
+ * key is present. One pass over the bytes, with the meaning of the former
+ * `latin1(bytes).replace(/stream\r?\n[\s\S]*?endstream/g, …)` followed by `/%%EOF/g` and
+ * `/\/Prev\b/` (SPEC_C C4): at a `stream` followed by `\r\n` or `\n`, everything up to
+ * and including the next `endstream` is skipped; with no `endstream` after it, the scan
+ * moves on one byte, as the regular expression did.
+ */
+export function rawScan(b: Uint8Array): { eofs: number; prev: boolean } {
+  let eofs = 0, prev = false;
+  let noEnd = -1; // an index from which no `endstream` follows (searches past it fail)
+  const next = (byte: number, from: number) => b.indexOf(byte, from);
+  let ns = next(0x73, 0), ne = next(0x25, 0), np = next(0x2f, 0); // 's', '%', '/'
+  let i = 0;
+  for (;;) {
+    if (ns >= 0 && ns < i) ns = next(0x73, i);
+    if (ne >= 0 && ne < i) ne = next(0x25, i);
+    if (np >= 0 && np < i) np = next(0x2f, i);
+    let c = -1;
+    for (const x of [ns, ne, np]) if (x >= 0 && (c < 0 || x < c)) c = x;
+    if (c < 0) break;
+    i = c;
+    const ch = b[i];
+    if (ch === 0x73 && at(b, i, KW_STREAM)) {
+      let body = -1;
+      if (b[i + 6] === 0x0d && b[i + 7] === 0x0a) body = i + 8;
+      else if (b[i + 6] === 0x0a) body = i + 7;
+      if (body >= 0 && !(noEnd >= 0 && body >= noEnd)) {
+        const end = find(b, KW_ENDSTREAM, body);
+        if (end >= 0) { i = end + KW_ENDSTREAM.length; continue; }
+        noEnd = body;
+      }
+    } else if (ch === 0x25 && at(b, i, KW_EOF)) {
+      eofs++;
+      i += KW_EOF.length;
+      continue;
+    } else if (ch === 0x2f && at(b, i, KW_PREV)) {
+      const after = i + KW_PREV.length;
+      if (after >= b.length || !isWord(b[after])) prev = true;
+    }
+    i++;
+  }
+  return { eofs, prev };
+}
+
 function rawStructure(bytes: Uint8Array, fail: Fail): void {
-  // Remove stream bodies, then look at the remaining PDF syntax.
-  const s = bytesToLatin1(bytes).replace(/stream\r?\n[\s\S]*?endstream/g, 'stream endstream');
-  const eofs = s.match(/%%EOF/g)?.length ?? 0;
+  const { eofs, prev } = rawScan(bytes);
   if (eofs !== 1) fail({ message: `Saved incrementally: ${eofs} end-of-file markers (expected 1)` });
-  if (/\/Prev\b/.test(s)) fail({ message: 'Saved incrementally: a /Prev link to an earlier revision is present' });
+  if (prev) fail({ message: 'Saved incrementally: a /Prev link to an earlier revision is present' });
 }
 
 export type StructureOptions = { maximum: boolean; needles: string[] };
@@ -205,7 +266,7 @@ export function checkStructure(bytes: Uint8Array, opts: StructureOptions, stats?
   const out: GateDetail[] = [];
   const fail: Fail = (d) => { if (out.length < 200) out.push(d); };
   timeInto(stats, 'raw', () => rawStructure(bytes, fail));
-  const doc = timeInto(stats, 'open', () => new mupdf.PDFDocument(bytes.slice()));
+  const doc = timeInto(stats, 'open', () => new mupdf.PDFDocument(bytes)); // MuPDF copies the bytes into its heap
   try {
     // Rule 2 (disallowed keys anywhere) and rule 5 (strings outside content streams).
     const strings: string[] = [];

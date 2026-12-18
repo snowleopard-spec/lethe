@@ -34,7 +34,7 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   editing" ✔ removed, editing continues from a result; NOT SAVED ✔ two causes fixed
   (round 2: MuPDF TJ shift, check E; round 3: PDFium page-size flooring, check B1);
   logging ✔; slowness: first-run delay fixed, waiting for logs from larger documents.
-- **Spec C (speed and memory): in progress** (log §18). Done: C8 timing lines, C2 counting, C3 Check E, C6 redraws.
+- **Spec C (speed and memory): in progress** (log §18). Done: C8 timing lines, C2 counting, C3 Check E, C6 redraws, C4 raw scan.
   Not published.
 - **Logs received:** 4 in `/Users/Shared/Lethe-logs/` (read with
   `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
@@ -636,4 +636,15 @@ Check E on 35 pages: diff 1,362 ms, chars 417 ms, render 324 ms.
    so the throttle only added a frame of lag: reverted, drawing stays on every move.
    Tests: new e2e "marking does not re-render the page" (two found marks, a box, a
    selection, Escape → exactly one `render` of page 1), both browsers. 404 / 5 / 30.
+5. **C4: Check C's raw scan on bytes.** `rawStructure` no longer builds a file-sized
+   string (and a second one from the replace). New `rawScan` (`structure.ts`): one pass,
+   jumping between `s`, `%` and `/` bytes with native `indexOf`; at `stream` + `\r\n` or
+   `\n` it skips to just after the next `endstream`, and with no `endstream` after it moves
+   on one byte, as the regular expression did (remembering where no `endstream` follows, so
+   it never searches twice). `checkStructure` opens MuPDF on the bytes without a copy.
+   Rule 4's stream buffers are left to C5.2.
+   Tests: new `tests/unit/raw-scan.test.ts` (old string version kept): every fixture and a
+   MuPDF rewrite of each, the incremental fixture (2 `%%EOF`, `/Prev`), the spec's hand-made
+   cases plus a few more, and 3,000 random token mixtures. 461 / 5 / 30.
+   Benchmark: a 180 MB synthetic file of 1 MB binary streams: 5,874 → 161 ms.
 
