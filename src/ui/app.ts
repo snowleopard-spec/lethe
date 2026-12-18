@@ -126,6 +126,15 @@ export class App {
   private overlay = s('svg', { class: 'overlay' });
   private helpEl = h('div', { class: 'help' });
   private renderToken = 0;
+  /**
+   * What the page canvas shows, and what the render in flight will show: the bitmap depends
+   * only on the document, the page and the scale, so other redraws skip the worker (SPEC_C C6).
+   */
+  private shownKey: string | null = null;
+  private pendingKey: string | null = null;
+  private resizeTimer = 0;
+  /** Page-space quads per mark id (marks never change once made). */
+  private quadCache = new Map<string, PdfQuad[]>();
   private thumbs: HTMLCanvasElement[] = [];
   private dupTimer = 0;
 
@@ -170,7 +179,10 @@ export class App {
     window.addEventListener('keydown', (e) => this.onKey(e));
     // SPEC_B B4.3: no default context menu (WebKit's offers Search with Google, Look Up, Share).
     window.addEventListener('contextmenu', (e) => e.preventDefault());
-    window.addEventListener('resize', () => { if (this.doc) void this.renderPage(); });
+    window.addEventListener('resize', () => {
+      window.clearTimeout(this.resizeTimer);
+      this.resizeTimer = window.setTimeout(() => { if (this.doc) void this.renderPage(); }, 100);
+    });
     this.render();
   }
 
@@ -224,6 +236,10 @@ export class App {
     this.highlight = null;
     this.duplicates = {};
     this.chars.clear();
+    this.quadCache.clear();
+    this.shownKey = null;
+    this.pendingKey = null;
+    this.renderToken++;
     this.thumbs = [];
     this.steps.clear();
     this.page = 0;
@@ -371,24 +387,34 @@ export class App {
 
   /** Page-space quads of a mark, for overlap tests and drawing. */
   private markPageQuads(m: Mark): PdfQuad[] {
-    const t = this.doc!.pages[m.page].transform;
-    return m.kind === 'text' ? m.quads.map((q) => transformQuad(t, q)) : [transformQuad(t, rectToQuad(normRect(m.rect)))];
-  }
-
-  private overlapsExisting(page: number, quads: PdfQuad[]): boolean {
-    const t = this.doc!.pages[page].transform;
-    const pq = quads.map((q) => transformQuad(t, q));
-    return this.marks.some((m) => m.page === page && this.markPageQuads(m).some((a) => pq.some((b) => quadsIntersect(a, b))));
+    let q = this.quadCache.get(m.id);
+    if (!q) {
+      const t = this.doc!.pages[m.page].transform;
+      q = m.kind === 'text' ? m.quads.map((x) => transformQuad(t, x)) : [transformQuad(t, rectToQuad(normRect(m.rect)))];
+      this.quadCache.set(m.id, q);
+    }
+    return q;
   }
 
   private async findAndMark(term: string): Promise<void> {
     if (!this.editable || !this.workers || !term.trim()) return;
     const t0 = performance.now();
     const hits = await this.workers.engines.mupdf.findAll('working', term);
+    // Page-space quads of the existing marks, by page, built once; each accepted hit joins
+    // it, so later hits are tested against it too (SPEC_C C6).
+    const taken = new Map<number, PdfQuad[]>();
+    for (const m of this.marks) { const l = taken.get(m.page); if (l) l.push(...this.markPageQuads(m)); else taken.set(m.page, [...this.markPageQuads(m)]); }
     let added = 0;
     for (const hit of hits) {
-      if (this.overlapsExisting(hit.page, hit.quads)) continue;
-      this.marks.push({ id: newId(), kind: 'text', page: hit.page, quads: hit.quads, text: hit.text });
+      const t = this.doc!.pages[hit.page].transform;
+      const pq = hit.quads.map((q) => transformQuad(t, q));
+      const onPage = taken.get(hit.page) ?? [];
+      if (onPage.some((a) => pq.some((b) => quadsIntersect(a, b)))) continue;
+      const m: Mark = { id: newId(), kind: 'text', page: hit.page, quads: hit.quads, text: hit.text };
+      this.marks.push(m);
+      this.quadCache.set(m.id, pq);
+      onPage.push(...pq);
+      taken.set(hit.page, onPage);
       added++;
     }
     this.findStatus = hits.length ? `${added} marked` : 'No matches';
@@ -416,6 +442,7 @@ export class App {
 
   private removeMark(id: string): void {
     this.marks = this.marks.filter((m) => m.id !== id);
+    this.quadCache.delete(id);
     if (this.selected === id) this.selected = null;
     this.marksChanged();
   }
@@ -495,6 +522,8 @@ export class App {
       resolve(d);
       this.drawOverlay(d);
     });
+    // Drawn on every move: browsers already deliver pointermove at most once per frame, and
+    // a requestAnimationFrame throttle (SPEC_C C6.3) only added a frame of lag (log §18).
     this.pageEl.addEventListener('pointermove', (e) => {
       if (!drag) return;
       const [x, y] = this.toPage(e);
@@ -523,6 +552,7 @@ export class App {
     }
     const gone = new Set(hits.map((x) => x.id));
     this.marks = this.marks.filter((x) => !gone.has(x.id));
+    for (const id of gone) this.quadCache.delete(id);
     this.marks.push(m);
     this.selected = m.id;
     this.findStatus = '';
@@ -835,15 +865,32 @@ export class App {
     this.pageEl.style.height = `${info.height * k}px`;
     this.overlay.setAttribute('viewBox', `0 0 ${info.width} ${info.height}`);
     this.drawOverlay(null);
+    const key = `${this.page}|${(k * dpr).toFixed(2)}`;
+    if (key === this.pendingKey) return; // the render in flight will draw it
+    if (key === this.shownKey) {
+      // Already on the canvas: drop any render in flight for another page or scale.
+      if (this.pendingKey !== null) { this.renderToken++; this.pendingKey = null; }
+      return;
+    }
     const token = ++this.renderToken;
+    this.pendingKey = key;
+    const page = this.page;
     const t0 = performance.now();
-    const r = await this.workers.engines.mupdf.render('working', this.page, k * dpr);
-    log('render', { page: this.page, scale: +(k * dpr).toFixed(2), px: r.width * r.height, ms: Math.round(performance.now() - t0), stale: token !== this.renderToken });
+    let r: Awaited<ReturnType<Engines['mupdf']['render']>>;
+    try {
+      r = await this.workers.engines.mupdf.render('working', page, k * dpr);
+    } catch (e) {
+      if (token === this.renderToken) this.pendingKey = null;
+      throw e;
+    }
+    log('render', { page, scale: +(k * dpr).toFixed(2), px: r.width * r.height, ms: Math.round(performance.now() - t0), stale: token !== this.renderToken });
     if (token !== this.renderToken) return;
+    this.pendingKey = null;
+    this.shownKey = key;
     this.renderCanvas.width = r.width;
     this.renderCanvas.height = r.height;
     this.renderCanvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(r.rgba), r.width, r.height), 0, 0);
-    void this.pageChars(this.page); // ready before the first drag on this page
+    void this.pageChars(page); // ready before the first drag on this page
   }
 
   private drawOverlay(drag: Drag | null): void {

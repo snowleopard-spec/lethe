@@ -335,6 +335,33 @@ test('the diagnostic log has timings and gate details but no document text or fi
   if (process.env.LETHE_LOG_OUT) fs.appendFileSync(process.env.LETHE_LOG_OUT, lines.join('\n') + '\n');
 });
 
+test('marking does not re-render the page: one render per page view (SPEC_C C6)', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __lines: string[] }).__lines = [];
+    (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args: { lines: string[] }) => { if (cmd === 'log_append') (window as unknown as { __lines: string[] }).__lines.push(...args.lines); },
+    };
+  });
+  await open(page, '22-duplicate.pdf');
+  await findAndMark(page, SECRET); // two marks
+  await expect(page.locator('.mark-row')).toHaveCount(2);
+  // A box mark, a selection and Escape: none of them changes the page bitmap.
+  await page.getByRole('button', { name: 'Box' }).click();
+  const b = (await page.locator('.page').boundingBox())!;
+  await page.mouse.move(b.x + b.width * 0.6, b.y + b.height * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width * 0.8, b.y + b.height * 0.35, { steps: 4 });
+  await page.mouse.up();
+  await expect(page.locator('.mark-row')).toHaveCount(3);
+  await page.locator('.mark-main').first().click();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(800); // log batches flush after 500 ms
+  const renders = async () => (await page.evaluate(() => (window as unknown as { __lines: string[] }).__lines))
+    .map((l) => JSON.parse(l)).filter((l) => l.ev === 'render');
+  const r = await renders();
+  expect(r.filter((l) => l.page === 0 && !l.stale).length, JSON.stringify(r)).toBe(1);
+});
+
 test('Lethe.app confirms the save: saved, wrong size, and no answer', async ({ page }) => {
   await page.clock.install();
   await page.addInitScript(() => {

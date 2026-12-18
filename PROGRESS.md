@@ -34,7 +34,7 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   editing" ✔ removed, editing continues from a result; NOT SAVED ✔ two causes fixed
   (round 2: MuPDF TJ shift, check E; round 3: PDFium page-size flooring, check B1);
   logging ✔; slowness: first-run delay fixed, waiting for logs from larger documents.
-- **Spec C (speed and memory): in progress** (log §18). Done: C8 timing lines, C2 counting, C3 Check E.
+- **Spec C (speed and memory): in progress** (log §18). Done: C8 timing lines, C2 counting, C3 Check E, C6 redraws.
   Not published.
 - **Logs received:** 4 in `/Users/Shared/Lethe-logs/` (read with
   `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
@@ -622,4 +622,18 @@ Check E on 35 pages: diff 1,362 ms, chars 417 ms, render 324 ms.
    Left as it is: with 60 marks on one page `E.text` is 262 ms (E1's per-mark scan of the
    page's characters); a bounding-box shortcut there would change the result for fully
    degenerate quads, so not done.
+4. **C6: no redraw of an unchanged page.** `renderPage` keeps the key (page, scale) of the
+   bitmap on the canvas and of the render in flight: a mark change, a selection, Escape or a
+   phase change only resizes and redraws the overlay. Returning to the shown page while
+   another render is in flight drops that render. `closeDocument` resets the keys and bumps
+   the render token, so a render from the previous document can no longer draw onto the new
+   one. Resize is debounced by 100 ms. Mark quads are cached per mark id (dropped on
+   removal, on replacement and on close); Find & mark all tests hits against one per-page
+   index of taken quads instead of recomputing every mark per hit.
+   Problem: the spec's per-frame drag throttle (C6.3, `requestAnimationFrame`) failed two
+   existing WebKit tests, which read the highlight right after `mouse.move`, and the spec
+   requires them unchanged. Browsers already deliver `pointermove` at most once per frame,
+   so the throttle only added a frame of lag: reverted, drawing stays on every move.
+   Tests: new e2e "marking does not re-render the page" (two found marks, a box, a
+   selection, Escape → exactly one `render` of page 1), both browsers. 404 / 5 / 30.
 
