@@ -17,3 +17,5 @@ src-tauri/gen/
 PROGRESS.md
 # Specs: kept locally, not in the repository
 SPEC*.md
+# Library notes: kept locally, not in the repository
+NOTES.md
