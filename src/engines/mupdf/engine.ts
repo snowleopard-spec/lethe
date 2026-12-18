@@ -1,8 +1,8 @@
 // The MuPDF engine as one object. Runs inside the MuPDF worker in the app, and directly in Node
 // for the test suite. Documents are held as bytes under a key ('working', 'output', ...).
 
-import { type Stats, mupdf, openPdf, pageInfo, pageChars, charsToWords, mappedFromChars, textFromChars, renderPage, toRGBA, NeedsPasswordError } from './util';
-import { flatten, inspectOriginal, type OpenInfo } from './flatten';
+import { type Stats, mupdf, pageInfo, pageChars, charsToWords, mappedFromChars, textFromChars, renderPage, toRGBA, NeedsPasswordError } from './util';
+import { flatten, type OpenInfo } from './flatten';
 import { applyStage, cleanStage, rasterise, type RedactFaults, type RasterFaults } from './redact';
 import { checkB1, checkB2, checkB3, checkE, checkD } from './checks';
 import { checkStructure } from './structure';
@@ -100,10 +100,6 @@ export class MupdfEngine {
 
   // ---------- open / flatten ----------
 
-  inspect(original: Uint8Array): { needsPassword: boolean } {
-    return inspectOriginal(original);
-  }
-
   /** §6.1. Stores and returns the working copy. Throws 'needs-password' if the password is wrong. */
   flatten(original: Uint8Array, password?: string): { working: Uint8Array; info: OpenInfo } | { error: 'needs-password' } {
     try {
@@ -147,12 +143,6 @@ export class MupdfEngine {
     const out: string[] = [];
     for (let i = 0; i < n; i++) out.push(textFromChars(this.chars(key, i)));
     return out;
-  }
-
-  private pageCount(key: string): number {
-    const d = this.open(key);
-    const n = d.countPages();
-    return n;
   }
 
   /** Find & mark all (§4.2): every match on every page, as user-space quads (one per line). */
@@ -328,13 +318,5 @@ export class MupdfEngine {
   checkD(redactedKey: string, rasterKey: string, dpi: number): GateDetail[] {
     const a = this.open(redactedKey), b = this.open(rasterKey);
     return checkD(a, b, dpi);
-  }
-
-  /** Check that a document opens and every page renders (§10.3). */
-  opensCleanly(key: string): boolean {
-    const d = openPdf(this.get(key));
-    for (let i = 0; i < d.countPages(); i++) renderPage(d, i, 0.25);
-    d.destroy?.();
-    return true;
   }
 }

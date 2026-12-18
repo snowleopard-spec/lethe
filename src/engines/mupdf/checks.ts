@@ -3,7 +3,7 @@
 import { mupdf, pageChars, renderPage, timeInto, type Stats } from './util';
 import type { Char, GateDetail, Matrix, PdfQuad } from '../../model/types';
 import { groupByPage, type MarkRegion } from '../../model/regions';
-import { apply, invert, quadBBox, quadCenter, quadsIntersect, rectToQuad, insideDistance, rectsIntersect } from '../../model/geometry';
+import { apply, invert, quadBBox, quadCenter, quadsIntersect, rectToQuad, insideDistance } from '../../model/geometry';
 import { countNotBlack, buildMask, bigDiffRegions, meanAbsDiff } from '../../gate/pixels';
 
 const byPage = groupByPage<MarkRegion>;
@@ -307,4 +307,3 @@ export function checkD(redacted: mupdf.PDFDocument, raster: mupdf.PDFDocument, d
   return out;
 }
 
-export { rectsIntersect };

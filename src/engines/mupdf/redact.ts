@@ -8,7 +8,7 @@ import { stripJpegMetadata, isDctOnly } from '../../pdf/jpeg';
 import type { Mark, PdfQuad } from '../../model/types';
 import { quadBBox } from '../../model/geometry';
 
-import { groupByPage, markGeometry, type MarkRegion } from '../../model/regions';
+import { groupByPage, type MarkRegion } from '../../model/regions';
 
 function addRedact(page: mupdf.PDFPage, quads: PdfQuad[]): void {
   const annot = page.createAnnotation('Redact');

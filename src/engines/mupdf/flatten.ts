@@ -116,7 +116,6 @@ function ocEvaluator(doc: mupdf.PDFDocument): (o: mupdf.PDFObject) => boolean {
 }
 
 function rewriteOwner(
-  doc: mupdf.PDFDocument,
   content: Uint8Array,
   resources: mupdf.PDFObject,
   hiddenOC: (o: mupdf.PDFObject) => boolean,
@@ -136,7 +135,6 @@ function rewriteOwner(
       return !x.isNull() && !x.get('OC').isNull() && hiddenOC(x.get('OC'));
     },
   );
-  void doc;
   return { bytes: serialize(out), removed };
 }
 
@@ -172,13 +170,6 @@ function unshareResources(doc: mupdf.PDFDocument): void {
   clean(doc.getTrailer().get('Root').get('Pages'));
 }
 
-export function inspectOriginal(original: Uint8Array): { needsPassword: boolean } {
-  const doc = new mupdf.PDFDocument(original);
-  const r = { needsPassword: doc.needsPassword() };
-  doc.destroy?.();
-  return r;
-}
-
 export function flatten(original: Uint8Array, password?: string): { working: Uint8Array; info: OpenInfo } {
   const doc = openPdf(original, password);
   // Do not call needsPassword() again here: after authentication it resets decryption (NOTES.md).
@@ -190,12 +181,12 @@ export function flatten(original: Uint8Array, password?: string): { working: Uin
   let removed = 0;
   for (let i = 0; i < doc.countPages(); i++) {
     const page = pageObject(doc, i);
-    const { bytes, removed: r } = rewriteOwner(doc, readPageContents(page), page.getInheritable('Resources'), hiddenOC);
+    const { bytes, removed: r } = rewriteOwner(readPageContents(page), page.getInheritable('Resources'), hiddenOC);
     writePageContents(doc, page, bytes);
     removed += r;
   }
   for (const obj of contentStreamObjects(doc)) {
-    const { bytes, removed: r } = rewriteOwner(doc, streamBytes(obj), obj.get('Resources'), hiddenOC);
+    const { bytes, removed: r } = rewriteOwner(streamBytes(obj), obj.get('Resources'), hiddenOC);
     obj.writeStream(bytes);
     removed += r;
   }

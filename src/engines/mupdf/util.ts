@@ -1,6 +1,9 @@
 import * as mupdf from 'mupdf';
 import type { Char, Matrix, PageInfo, PdfQuad, Word } from '../../model/types';
 import { normaliseMapped, type Mapped } from '../../model/normalise';
+import type { Raster } from '../../gate/pixels';
+
+export type { Raster };
 
 export { mupdf };
 
@@ -149,7 +152,6 @@ export function charsToWords(chars: Char[]): Word[] {
   return words;
 }
 
-export type Raster = { width: number; height: number; n: number; data: Uint8ClampedArray | Uint8Array; scale: number };
 
 /** Render a page (contents only; annotations are baked away) to RGB. */
 export function renderPage(doc: mupdf.PDFDocument, i: number, scale: number): Raster {
@@ -186,14 +188,6 @@ export function* allObjects(doc: mupdf.PDFDocument): Generator<[number, mupdf.PD
 export function nameOf(o: mupdf.PDFObject): string | null {
   const r = o.resolve();
   return r.isName() ? r.asName() : null;
-}
-
-export function dictKeys(o: mupdf.PDFObject): string[] {
-  const keys: string[] = [];
-  const r = o.resolve();
-  if (!r.isDictionary() && !r.isStream()) return keys;
-  r.forEach((_v, k) => keys.push(String(k)));
-  return keys;
 }
 
 export function randomId(): Uint8Array {

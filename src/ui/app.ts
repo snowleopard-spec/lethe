@@ -794,8 +794,10 @@ export class App {
   private renderRail(): void {
     clear(this.rail);
     if (!this.doc) return;
-    this.doc.pages.forEach((info, i) => {
-      const count = this.marks.filter((m) => m.page === i).length;
+    const counts = new Map<number, number>();
+    for (const m of this.marks) counts.set(m.page, (counts.get(m.page) ?? 0) + 1);
+    this.doc.pages.forEach((_info, i) => {
+      const count = counts.get(i) ?? 0;
       let c = this.thumbs[i];
       if (!c) { c = h('canvas', { width: 1, height: 1 }); this.thumbs[i] = c; }
       const label = `Page ${i + 1}${count ? `, ${count} mark${count > 1 ? 's' : ''}` : ''}`;
@@ -803,7 +805,6 @@ export class App {
         c,
         count ? h('span', { class: 'badge', 'aria-hidden': 'true' }, count) : null,
       );
-      void info;
       this.rail.append(btn);
     });
   }

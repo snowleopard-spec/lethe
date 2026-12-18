@@ -34,12 +34,16 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   editing" ✔ removed, editing continues from a result; NOT SAVED ✔ two causes fixed
   (round 2: MuPDF TJ shift, check E; round 3: PDFium page-size flooring, check B1);
   logging ✔; slowness: first-run delay fixed, waiting for logs from larger documents.
-- **Spec C (speed and memory): in progress** (log §18). Done: C8 timing lines, C2 counting, C3 Check E, C6 redraws, C4 raw scan, C5 copies, buffers and clean-up saves, C7 parallel gate.
-  Not published.
+- **Spec C (speed and memory): built, not published** (log §18, 2026-12-18). All items in
+  `SPEC_C.md` C2–C8 and C10, one commit each; the optional ASCII fast path (C2.8) and the
+  per-frame drag throttle (C6.3) were left out, with reasons in the log. Acceptance met in
+  Chromium and WebKit: 70 marks on 35 pages, Redact & verify 1.0 / 1.8 s; duplicate count
+  17–22 ms; `unchanged` 0.30 s (3 marks), 0.43–0.45 s (70); 193 MB file 4.7–6.7 s a run
+  (39 s in the owner's log). Network probe passed. Not yet tried in the real app.
 - **Logs received:** 4 in `/Users/Shared/Lethe-logs/` (read with
   `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
-- **Tests:** 121 unit/integration (Vitest, 34 fixtures), 4 Rust, 26 e2e (13 Chromium +
-  13 WebKit), the network probe (7 checks + control).
+- **Tests:** 455 unit/integration (Vitest, 34 fixtures), 5 Rust, 30 e2e (15 Chromium +
+  15 WebKit), the network probe (7 checks + control).
 - **Git:** `main` pushed to `snowleopard-spec/lethe`, last commit: this progress update after `16af901`.
 
 ## Next steps
@@ -52,9 +56,15 @@ log, record problems and how they were solved, and rewrite **Next steps**.
    no fixture makes E2-only failures through the UI), retry the PDF that failed (round 3 build), check the coral highlight follows the
    pointer and that marking after a result just continues; use it on larger real PDFs; then send the log (`bash /Users/Shared/Lethe-send-logs.sh --clear`, see
    SETUP.md) and say which session was slow or failed.
-2. **pygolab:** implement `SPEC_C.md` in its C9 order (timing lines, text counting, Check E
-   pixel loop, page redraws, then the large-file items). One commit per item; do not publish
-   until the owner says.
+2. **Owner: decide when to publish Spec C** (`npm run publish-local`, then update on the
+   main account). Then use it on the larger real PDFs and send a log: the new `timing` lines
+   (`regions`, `load-output`, `C.*`, `E.*`) and `dup` show where any remaining time goes.
+   Still open from C8: the ~0.8 s gap before `text-mupdf` on a first run; the new
+   `load-output` line will show whether it is loading the output into pdf.js/PDFium.
+2b. **Found while measuring (not changed, behaviour as before):** Find & mark all skips a
+   match whose box touches a mark already made on the neighbouring line; on tightly spaced
+   text ("page 3:" on every line of a page) only every other line gets marked. The rest show
+   as "also appears N times unmarked". Owner's call whether to change it.
 2a. **pygolab, from that log:** confirm the TJ fix on the real document; find where time
    goes on multi-page documents (largely answered in log §17). Suspects, in order: check E renders every page twice at
    2× including pages without marks; workers restart on every open; the pixel checks.
@@ -689,4 +699,29 @@ Check E on 35 pages: diff 1,362 ms, chars 417 ms, render 324 ms.
    in order; throwing engines give the same messages as before). 455 / 5 / 30.
    193 MB e2e, two runs each: Chromium 5.9 s, 4.7 s; WebKit 6.5 s, 6.7 s (after C5: 6.4 /
    5.9 and 7.1 / 13.8 s).
+9. **C10: clean-ups.** Removed, after `grep` showed no use: `MupdfEngine.opensCleanly`,
+   `inspect`, `inspectOriginal`, `dictKeys`, `IDENTITY`, `concat`, `unionRect`, `growRect`,
+   the `rectsIntersect` re-export, `MupdfEngine.pageCount` (unused after C2, so deleted
+   rather than inlined), the unused `doc` parameter of `rewriteOwner`, unused imports
+   (`markGeometry`, `openPdf`). `Raster` is declared once (`gate/pixels.ts`). The page rail
+   counts marks per page once. 455 / 5 / 30.
+10. **Acceptance (`SPEC_C.md` C12).** Network probe (`npm run app:probe`): passed, all 7
+    blocked, control shows the worker fetches. Throwaway e2e on the generated 35-page
+    document, warmed as in use:
+
+    | Browser | Marks | Redact & verify | `unchanged` | `dup` |
+    |---|---|---|---|---|
+    | Chromium | 3 | 708 ms | 304 ms | 8 ms |
+    | WebKit | 3 | 577 ms | 303 ms | 7 ms |
+    | Chromium | 70 | 997 ms | 427 ms | 17 ms |
+    | WebKit | 70 | 1,798 ms | 446 ms | 22 ms |
+
+    70, not 60, marks: "page 3:" (60 lines of one page) marked only 30, because Find & mark
+    all skips a match touching the neighbouring line's mark (unchanged behaviour, Next steps
+    2b); "line 7 of" + "line 40 of" give 70 marks over all pages instead.
+    193 MB (§12 procedure, two runs): passed both times in both browsers, 4.7–6.7 s a run.
+    No gate result changed on any fixture or negative test (all suites unchanged and green).
+    Problem: one measuring command hung on a stray `cat > /dev/null` waiting for input;
+    stopped and re-run. Housekeeping: `.scratch/zz-big.pdf` deleted again (regenerate with
+    `node .scratch/big.mjs .scratch/zz-big.pdf 17`).
 

@@ -1,19 +1,5 @@
 import type { Matrix, PdfQuad, PdfRect } from './types';
 
-export const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
-
-export function concat(m: Matrix, n: Matrix): Matrix {
-  // m then n (row-vector convention, as PDF/MuPDF)
-  return [
-    m[0] * n[0] + m[1] * n[2],
-    m[0] * n[1] + m[1] * n[3],
-    m[2] * n[0] + m[3] * n[2],
-    m[2] * n[1] + m[3] * n[3],
-    m[4] * n[0] + m[5] * n[2] + n[4],
-    m[4] * n[1] + m[5] * n[3] + n[5],
-  ];
-}
-
 export function invert(m: Matrix): Matrix {
   const det = m[0] * m[3] - m[1] * m[2];
   if (Math.abs(det) < 1e-12) throw new Error('singular matrix');
@@ -51,17 +37,8 @@ export function quadBBox(q: PdfQuad): PdfRect {
   return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
 }
 
-export function unionRect(a: PdfRect | null, b: PdfRect): PdfRect {
-  if (!a) return { ...b };
-  return { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) };
-}
-
 export function rectsIntersect(a: PdfRect, b: PdfRect): boolean {
   return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
-}
-
-export function growRect(r: PdfRect, d: number): PdfRect {
-  return { x0: r.x0 - d, y0: r.y0 - d, x1: r.x1 + d, y1: r.y1 + d };
 }
 
 /** Polygon order of a quad: ul, ur, lr, ll. */
