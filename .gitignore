@@ -13,3 +13,5 @@ spike/tauri/src-tauri/icons/
 src-tauri/target/
 src-tauri/gen/
 .scratch/
+# Session progress log: kept locally, not in the repository
+PROGRESS.md
