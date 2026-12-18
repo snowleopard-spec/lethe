@@ -1,6 +1,7 @@
 // Checks B (B1–B3), D and E run with MuPDF (§7.3, §7.5, §7.6).
 
 import { mupdf, pageChars, renderPage, timeInto, type Stats } from './util';
+import { unchangedPages } from './samepage';
 import type { Char, GateDetail, Matrix, PdfQuad } from '../../model/types';
 import { groupByPage, type MarkRegion } from '../../model/regions';
 import { apply, invert, quadBBox, quadCenter, quadsIntersect, rectToQuad, insideDistance } from '../../model/geometry';
@@ -242,6 +243,8 @@ export function checkE(
   working: mupdf.PDFDocument, output: mupdf.PDFDocument, regions: MarkRegion[], scale = 2, stats?: Stats,
   beforeChars: (page: number) => Char[] = (p) => pageChars(working, p),
   afterChars: (page: number) => Char[] = (p) => pageChars(output, p),
+  /** E2 only renders pages not proven to draw the same (samepage.ts). Off: render every page. */
+  skipUnchanged = true,
 ): EResult {
   const e1: GateDetail[] = [], e2: GateDetail[] = [];
   const pages = byPage(regions);
@@ -250,6 +253,8 @@ export function checkE(
     e1.push({ message: `The output has ${output.countPages()} pages; the document had ${n}` });
     return { e1, e2 };
   }
+  const same = skipUnchanged ? timeInto(stats, 'same', () => unchangedPages(working, output)) : new Array<boolean>(n).fill(false);
+  if (stats) stats['pages-rendered'] = same.filter((s) => !s).length;
   for (let page = 0; page < n; page++) {
     const list = pages.get(page) ?? [];
     const before = timeInto(stats, 'chars', () => beforeChars(page));
@@ -267,7 +272,9 @@ export function checkE(
         e1.push({ page, engine: 'mupdf', region: r, message: `${fmt(page)}: unmarked text was removed: "${idx.map((i) => before[i].c).join('')}"` });
       }
     }
-    // E2: pixels outside marks and explained glyph boxes must not change.
+    // E2: pixels outside marks and explained glyph boxes must not change. A page proven to
+    // draw the same in both files would give identical renders: nothing to compare.
+    if (same[page]) continue;
     const ra = timeInto(stats, 'render', () => renderPage(working, page, scale));
     const rb = timeInto(stats, 'render', () => renderPage(output, page, scale));
     if (Math.abs(ra.width - rb.width) > 1 || Math.abs(ra.height - rb.height) > 1) {
