@@ -34,7 +34,7 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   editing" ✔ removed, editing continues from a result; NOT SAVED ✔ two causes fixed
   (round 2: MuPDF TJ shift, check E; round 3: PDFium page-size flooring, check B1);
   logging ✔; slowness: first-run delay fixed, waiting for logs from larger documents.
-- **Spec C (speed and memory): in progress** (log §18). Done: C8 timing lines, C2 counting, C3 Check E, C6 redraws, C4 raw scan, C5.1–C5.2 copies and buffers.
+- **Spec C (speed and memory): in progress** (log §18). Done: C8 timing lines, C2 counting, C3 Check E, C6 redraws, C4 raw scan, C5 copies, buffers and clean-up saves.
   Not published.
 - **Logs received:** 4 in `/Users/Shared/Lethe-logs/` (read with
   `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
@@ -667,4 +667,15 @@ Check E on 35 pages: diff 1,362 ms, chars 417 ms, render 324 ms.
    386 MB (34 pages, Chromium): still out of memory in the apply step (`realloc 367746783
    bytes`, MuPDF's save), retried on a fresh worker, then the "split the file" message, as
    before. Not reachable without a different save path. The 386 MB file was deleted.
+7. **C5.3: one save fewer in clean-up.** `cleanStage`: open → strip → fresh `/ID` → save;
+   then `pruneAll` opens the saved bytes, prunes, and saves again only if something was
+   removed (up to 4 rounds). Before: strip → save → open → save unchanged → prune loop →
+   open → `/ID` → save (three saves, three opens when nothing was pruned). Checked first that
+   MuPDF keeps the first `/ID` element across later saves (it renews the second each save;
+   the old order had the same effect). `NOTES.md` now lists the library facts Spec C relies
+   on.
+   Check (throwaway test, deleted): every fixture with its secret marked, old against new
+   clean-up: same page count, byte sizes equal on all 34, pixel-identical 2× renders, same
+   text from all three engines, same Check C result (none unreachable).
+   193 MB, Node: 784 → 201 ms, same output size. 452 / 5 / 30.
 

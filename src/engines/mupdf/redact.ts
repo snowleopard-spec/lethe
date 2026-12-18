@@ -186,21 +186,19 @@ function freshId(doc: mupdf.PDFDocument): void {
   doc.getTrailer().put('ID', arr);
 }
 
-/** Prune until stable: removing a form XObject can make its fonts unused. */
-function pruneAll(doc: mupdf.PDFDocument): Uint8Array {
-  let bytes = save(doc, SAVE_OPTS);
+/**
+ * Prune until stable (removing a form XObject can make its fonts unused): open the saved
+ * bytes, prune, and save again only when something was removed. At most 4 rounds.
+ */
+function pruneAll(bytes: Uint8Array): Uint8Array {
   for (let i = 0; i < 4; i++) {
     const d = new mupdf.PDFDocument(bytes);
     const n = pruneResources(d);
-    if (n === 0) { d.destroy?.(); break; }
-    bytes = save(d, SAVE_OPTS);
+    if (n > 0) bytes = save(d, SAVE_OPTS);
     d.destroy?.();
+    if (n === 0) break;
   }
-  const d = new mupdf.PDFDocument(bytes);
-  freshId(d);
-  const out = save(d, SAVE_OPTS);
-  d.destroy?.();
-  return out;
+  return bytes;
 }
 
 /** Simulation hooks for negative tests (§10.2). Never set by the app. */
@@ -221,16 +219,18 @@ export function applyStage(working: Uint8Array, regions: MarkRegion[], faults: R
   return out;
 }
 
-/** §6.4–6.5: strip, prune unused resources, full-rewrite save with a fresh ID. */
+/**
+ * §6.4–6.5: strip, fresh ID, one full-rewrite save, then prune unused resources (saving
+ * again only if any were removed). MuPDF keeps the first /ID element across later saves and
+ * renews the second on each save (SPEC_C C5.3: this replaced a save-unchanged round trip
+ * and a final open-and-save for the ID).
+ */
 export function cleanStage(redacted: Uint8Array, faults: RedactFaults = {}): Uint8Array {
   const doc = openPdf(redacted);
-  if (!faults.skipStrip) strip(doc);
+  if (!faults.skipStrip) { strip(doc); freshId(doc); }
   const first = save(doc, SAVE_OPTS);
   doc.destroy?.();
-  const d2 = new mupdf.PDFDocument(first);
-  const out = faults.skipStrip ? first : pruneAll(d2);
-  d2.destroy?.();
-  return out;
+  return faults.skipStrip ? first : pruneAll(first);
 }
 
 export function redact(working: Uint8Array, regions: MarkRegion[], faults: RedactFaults = {}): Uint8Array {

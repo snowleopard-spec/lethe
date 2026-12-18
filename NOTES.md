@@ -315,3 +315,21 @@ The text is still kept in memory (Find's "Mark all?" uses it) but never shown. D
 from SPEC.md §5, which listed marks by their text. New e2e test: the panel never contains
 the secret, before or after redaction. (One unrelated WebKit run timed out waiting for a
 download in the full-session test; it passed alone and on a full rerun.)
+
+## Spec C: library facts relied on (2026-12-18)
+
+- **MuPDF `/ID` across saves:** a save keeps the first element of the trailer's `/ID` and
+  writes a new second element every time. `cleanStage` sets a fresh random `/ID` before its
+  first save and relies on the first element surviving the prune saves (checked in a scratch
+  test; both elements still differ from the original's).
+- **No copy needed before opening:** `new mupdf.PDFDocument(bytes)` copies `bytes` into a
+  MuPDF `Buffer` (`Document.openDocument`), and `@hyzyla/pdfium`'s `loadDocument` copies into
+  its own heap (`malloc` + `HEAPU8.set`). pdf.js is the exception: it transfers the buffer to
+  its worker, so `PdfjsEngine` still passes `bytes.slice()`.
+- **`Buffer.asUint8Array()`** is a view into MuPDF's heap: valid only until the next MuPDF
+  allocation or the buffer's `destroy()`. `withStream` uses it inside a callback and frees it.
+- **Worker calls copy their arguments** (structured clone, no transfer list in `connect()`);
+  `local()` copies `Uint8Array` arguments to match in Node.
+- **pointermove is per frame already** in Chromium and WebKit: an extra
+  `requestAnimationFrame` throttle only delayed the drag highlight by a frame and broke two
+  e2e tests that read it right after a move (dropped from C6).
