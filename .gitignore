@@ -15,3 +15,5 @@ src-tauri/gen/
 .scratch/
 # Session progress log: kept locally, not in the repository
 PROGRESS.md
+# Specs: kept locally, not in the repository
+SPEC*.md
