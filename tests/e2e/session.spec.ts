@@ -115,8 +115,26 @@ test('a failing gate shows NOT SAVED and no Download button', async ({ page }) =
   await expect(page.locator('.panel-head h2')).toHaveText(/Not saved/i);
   await expect(page.getByRole('button', { name: 'Download' })).toHaveCount(0);
   await expect(page.getByText('extends beyond your box')).toBeVisible();
-  await page.getByRole('button', { name: 'Edit marks' }).click();
+  // No "Edit marks": the marks and the mode switch stay under the result (owner, 2026-12-19).
+  await expect(page.getByRole('button', { name: 'Edit marks' })).toHaveCount(0);
+  await expect(page.locator('.panel .mark-row')).toHaveCount(1);
+  await page.getByRole('switch', { name: 'Maximum protection' }).click(); // as the B3 message suggests
+  await expect(page.getByRole('switch', { name: 'Maximum protection' })).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByRole('button', { name: 'Redact & verify' })).toBeEnabled();
+  await expect(page.locator('.panel-head h2')).toHaveText(/Marks/i);
+});
+
+test('under a passed result: per-mark coverage, and removing a mark continues editing', async ({ page }) => {
+  await open(page, '22-duplicate.pdf');
+  await findAndMark(page, SECRET);
+  await expect(page.locator('.mark-row')).toHaveCount(2);
+  await redact(page);
+  await expect(page.locator('.panel-head h2')).toHaveText(/Verified/i);
+  await expect(page.locator('.panel .mark-row').first()).toContainText(/Verified by .*MuPDF/);
+  await page.getByRole('button', { name: /^Remove mark/ }).first().click({ force: true });
+  await expect(page.locator('.panel-head h2')).toHaveText(/Marks/i);
+  await expect(page.locator('.mark-row')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Download' })).toHaveCount(0);
 });
 
 test('encrypted PDF: password prompt, then redaction to an unencrypted copy', async ({ page }) => {

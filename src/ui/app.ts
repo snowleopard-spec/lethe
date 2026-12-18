@@ -11,7 +11,7 @@ import type { PdfiumEngine } from '../engines/pdfium';
 import { openDocument, redactAndVerify } from '../pipeline/run';
 import type { StepId } from '../gate/gate';
 import { ENGINE_NAMES } from '../gate/gate';
-import type { Char, GateResult, Mark, PageInfo, PdfQuad, PdfRect } from '../model/types';
+import type { Char, EngineId, GateResult, Mark, PageInfo, PdfQuad, PdfRect } from '../model/types';
 import type { OpenInfo } from '../engines/mupdf/flatten';
 import { pageQuadToUser, screenRectToUser } from '../model/coords';
 import { quadBBox, quadsIntersect, rectToQuad, transformQuad, normRect } from '../model/geometry';
@@ -753,7 +753,7 @@ export class App {
   }
 
   /** Leave a result (its output is discarded) and continue editing. */
-  private leaveResult(why: 'mark-change' | 'button'): void {
+  private leaveResult(why: 'mark-change' | 'setting'): void {
     log('back-to-editing', { marks: this.marks.length, why });
     this.phase = 'editing';
     this.result = null;
@@ -763,9 +763,16 @@ export class App {
     this.steps.clear();
   }
 
-  private backToEditing(): void {
-    this.leaveResult('button');
-    this.render();
+  /**
+   * Change the mode or resolution. On a result this discards it and continues editing, as a
+   * mark change does (the result was made with the old setting).
+   */
+  private changeSetting(apply: () => void): void {
+    apply();
+    if (this.phase === 'passed' || this.phase === 'failed') {
+      this.leaveResult('setting');
+      this.render();
+    } else this.renderPanel();
   }
 
   // ---------- rendering ----------
@@ -944,23 +951,7 @@ export class App {
     if (this.doc?.info.encrypted) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('lock', 14), 'Password-protected original. The redacted copy is saved without a password.'));
     if (this.doc && this.doc.info.hiddenContentRemoved > 0) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14), `Content in hidden layers was found and is removed (${this.doc.info.hiddenContentRemoved} item${this.doc.info.hiddenContentRemoved > 1 ? 's' : ''}).`));
     if (!count) scroll.append(h('p', { class: 'empty-list' }, this.doc ? (this.tool === 'text' ? 'Drag across words to mark them, draw a box, or use Find & mark all.' : 'Drag a box over anything to remove it: text, pictures, signatures.') : 'Open a PDF to start.'));
-    const list = h('ul', { class: 'marks' });
-    for (const m of this.marks) {
-      const sel = m.id === this.selected;
-      const dup = m.kind === 'text' ? this.duplicates[m.id] ?? 0 : 0;
-      list.append(h('li', { class: `mark-row${sel ? ' selected' : ''}` },
-        h('div', { class: 'mark-head' },
-          h('button', { type: 'button', class: 'mark-main', 'aria-current': sel ? 'true' : undefined, onclick: () => this.selectMark(m.id) },
-            h('span', { class: `dot${m.kind === 'area' ? ' area' : ''}`, 'aria-hidden': 'true' }),
-            h('span', { class: `mark-text${m.kind === 'area' ? ' area' : ''}` }, this.markLabel(m)),
-            h('span', { class: 'mark-page' }, `p${m.page + 1}`),
-          ),
-          this.editable ? h('button', { type: 'button', class: 'icon-btn mark-remove', 'aria-label': `Remove mark: ${this.markLabel(m)}, page ${m.page + 1}`, title: 'Remove mark', onclick: () => this.removeMark(m.id) }, icon('x', 14)) : null,
-        ),
-        dup > 0 && this.editable ? h('div', { class: 'dup' }, `Also appears ${dup} time${dup > 1 ? 's' : ''} unmarked: `, h('button', { type: 'button', class: 'link', onclick: () => void this.markAllLike(m) }, 'Mark all?')) : null,
-      ));
-    }
-    scroll.append(list);
+    scroll.append(this.marksList());
     this.panel.append(scroll);
 
     const foot = h('div', { class: 'panel-foot' });
@@ -974,19 +965,51 @@ export class App {
       }
       foot.append(ul);
     } else {
-      const sw = h('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(this.maximum), 'aria-label': 'Maximum protection', disabled: !this.editable, onclick: () => { this.maximum = !this.maximum; this.renderPanel(); } });
-      foot.append(h('div', { class: 'switch-row', title: MAX_TRADEOFFS, onclick: (e: Event) => { if (e.target !== sw && this.editable) sw.click(); } },
-        h('span', {}, 'Maximum protection: pages become images', h('span', { class: 'helper' }, this.maximum ? `Text won't be selectable or searchable. Larger file. ${this.dpi} DPI.` : "Text won't be selectable or searchable. Larger file.")),
-        sw,
-      ));
-      if (this.maximum) {
-        const opt = (d: 200 | 300, label: string) => h('button', { type: 'button', 'aria-pressed': String(this.dpi === d), onclick: () => { this.dpi = d; this.renderPanel(); } }, label);
-        foot.append(h('div', { class: 'dpi', role: 'group', 'aria-label': 'Image resolution' }, opt(200, '200 DPI'), opt(300, '300 DPI')));
-      }
+      foot.append(...this.modeControls());
       foot.append(h('button', { type: 'button', class: 'primary', disabled: !this.editable || !count, onclick: () => void this.apply() }, 'Redact & verify'));
       foot.append(h('div', { class: 'foot-note' }, 'Original stays untouched'));
     }
     this.panel.append(foot);
+  }
+
+  /**
+   * The marks, each with its remove button and "also appears unmarked" link. With
+   * `coverage` (a passed result), each row also says which engines verified it (§7.1).
+   */
+  private marksList(coverage?: Record<string, EngineId[]>): HTMLElement {
+    const list = h('ul', { class: 'marks' });
+    for (const m of this.marks) {
+      const sel = m.id === this.selected;
+      const dup = m.kind === 'text' ? this.duplicates[m.id] ?? 0 : 0;
+      const engines = coverage?.[m.id];
+      list.append(h('li', { class: `mark-row${sel ? ' selected' : ''}` },
+        h('div', { class: 'mark-head' },
+          h('button', { type: 'button', class: 'mark-main', 'aria-current': sel ? 'true' : undefined, onclick: () => this.selectMark(m.id) },
+            h('span', { class: `dot${m.kind === 'area' ? ' area' : ''}`, 'aria-hidden': 'true' }),
+            h('span', { class: `mark-text${m.kind === 'area' ? ' area' : ''}` }, this.markLabel(m)),
+            h('span', { class: 'mark-page' }, `p${m.page + 1}`),
+          ),
+          this.editable ? h('button', { type: 'button', class: 'icon-btn mark-remove', 'aria-label': `Remove mark: ${this.markLabel(m)}, page ${m.page + 1}`, title: 'Remove mark', onclick: () => this.removeMark(m.id) }, icon('x', 14)) : null,
+        ),
+        engines ? h('div', { class: 'dup' }, engines.length ? `Verified by ${engines.map((e) => ENGINE_NAMES[e]).join(', ')}` : 'Pixel check only') : null,
+        dup > 0 && this.editable ? h('div', { class: 'dup' }, `Also appears ${dup} time${dup > 1 ? 's' : ''} unmarked: `, h('button', { type: 'button', class: 'link', onclick: () => void this.markAllLike(m) }, 'Mark all?')) : null,
+      ));
+    }
+    return list;
+  }
+
+  /** The Maximum protection switch, and the resolution choice when it is on. */
+  private modeControls(): HTMLElement[] {
+    const sw = h('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(this.maximum), 'aria-label': 'Maximum protection', disabled: !this.editable, onclick: () => this.changeSetting(() => { this.maximum = !this.maximum; }) });
+    const out: HTMLElement[] = [h('div', { class: 'switch-row', title: MAX_TRADEOFFS, onclick: (e: Event) => { if (e.target !== sw && this.editable) sw.click(); } },
+      h('span', {}, 'Maximum protection: pages become images', h('span', { class: 'helper' }, this.maximum ? `Text won't be selectable or searchable. Larger file. ${this.dpi} DPI.` : "Text won't be selectable or searchable. Larger file.")),
+      sw,
+    )];
+    if (this.maximum) {
+      const opt = (d: 200 | 300, label: string) => h('button', { type: 'button', 'aria-pressed': String(this.dpi === d), onclick: () => this.changeSetting(() => { this.dpi = d; }) }, label);
+      out.push(h('div', { class: 'dpi', role: 'group', 'aria-label': 'Image resolution' }, opt(200, '200 DPI'), opt(300, '300 DPI')));
+    }
+    return out;
   }
 
   private renderReport(): void {
@@ -1000,17 +1023,7 @@ export class App {
     if (saved) scroll.append(saved);
     if (passed) {
       const ul = h('ul', { class: 'checks' });
-      for (const c of r.gate.checks) {
-        ul.append(h('li', { class: 'check ok' }, h('span', { class: 'ci' }, icon('check', 15)), h('span', {}, c.summary)));
-        if (c.id === 'A' && r.gate.mode === 'normal') {
-          const cov = h('div', { class: 'cov' });
-          for (const m of this.marks) {
-            const engines = r.gate.perMarkCoverage[m.id] ?? [];
-            cov.append(h('div', {}, h('span', {}, `${this.markLabel(m)}, p${m.page + 1}`), ' · ', engines.length ? engines.map((e) => ENGINE_NAMES[e]).join(', ') : 'pixel check only'));
-          }
-          ul.append(cov);
-        }
-      }
+      for (const c of r.gate.checks) ul.append(h('li', { class: 'check ok' }, h('span', { class: 'ci' }, icon('check', 15)), h('span', {}, c.summary)));
       scroll.append(ul);
       scroll.append(h('div', { class: 'out-file' },
         h('strong', {}, r.name),
@@ -1038,16 +1051,20 @@ export class App {
         scroll.append(ul);
       }
     }
+    // The marks stay listed under a result, so a mark can be removed or added from here;
+    // any change discards the result and continues editing (replaces "Edit marks").
+    scroll.append(h('h3', { class: 'section-label' }, `Marks · ${this.marks.length}`));
+    scroll.append(this.marksList(passed && r.gate.mode === 'normal' ? r.gate.perMarkCoverage : undefined));
     this.panel.append(scroll);
     const foot = h('div', { class: 'panel-foot' });
     if (passed) foot.append(h('button', { type: 'button', class: 'primary light', onclick: () => this.download() }, icon('download', 16), 'Download'));
     else if (r.gate.overridable) foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => this.download(true) }, icon('download', 16), 'Save anyway'));
-    foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => this.backToEditing() }, icon('back', 15), 'Edit marks'));
+    foot.append(...this.modeControls());
     foot.append(h('div', { class: 'foot-note' }, passed
-      ? 'To redact more, keep marking on the page: this result is then discarded.'
+      ? 'To redact more, keep marking, or change a mark or the mode: this result is then discarded.'
       : r.gate.overridable
-        ? 'Save anyway keeps these small changes. Or adjust the marks and Redact & verify again.'
-        : 'Adjust the marks on the page, then Redact & verify again.'));
+        ? 'Save anyway keeps these small changes. Or adjust the marks or the mode and Redact & verify again.'
+        : 'Adjust the marks or the mode, then Redact & verify again.'));
     this.panel.append(foot);
   }
 
