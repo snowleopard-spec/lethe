@@ -3,7 +3,7 @@
 import { h, s, icon, clear, formatBytes } from './dom';
 import { log, timed } from '../log';
 import { sizeNotice } from './size';
-import { connect } from '../workers/rpc';
+import { connect, stop } from '../workers/rpc';
 import type { Engines } from '../pipeline/engines';
 import type { MupdfEngine } from '../engines/mupdf/engine';
 import type { PdfjsEngine } from '../engines/pdfjs';
@@ -56,7 +56,7 @@ class Workers {
    * heap never shrinks and fragments on very large files; used once after it runs out.
    */
   async restartMupdf(working: Uint8Array): Promise<void> {
-    this.workers[0]?.terminate();
+    if (this.workers[0]) stop(this.workers[0]);
     const w = new Worker(new URL('../workers/mupdf.worker.ts', import.meta.url), { type: 'module', name: 'mupdf' });
     this.workers[0] = w;
     this.engines.mupdf = await connect<MupdfEngine>(w);
@@ -64,7 +64,7 @@ class Workers {
   }
 
   terminate(): void {
-    for (const w of this.workers) w.terminate();
+    for (const w of this.workers) stop(w);
     this.workers = [];
   }
 }

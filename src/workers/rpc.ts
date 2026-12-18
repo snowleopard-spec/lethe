@@ -49,10 +49,33 @@ export function expose(factory: () => object | Promise<object>): void {
   });
 }
 
+/** Each connected worker's pending calls, so `stop` can settle them. */
+const pendingOf = new WeakMap<Worker, Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>>();
+
+/**
+ * Stop a worker for good. Calls still waiting on it fail at once ("engine restarted") instead of
+ * waiting forever: a never-settled call keeps the worker referenced, and WebKit then does not
+ * release a stopped worker's memory (measured 2026-12-19: +200–330 MB kept per stopped MuPDF
+ * worker that was still referenced, none once dropped).
+ */
+export function stop(worker: Worker): void {
+  worker.terminate();
+  worker.onmessage = null;
+  worker.onerror = null;
+  const pending = pendingOf.get(worker);
+  if (pending) {
+    const err = new Error('engine restarted');
+    for (const p of pending.values()) p.reject(err);
+    pending.clear();
+  }
+  pendingOf.delete(worker);
+}
+
 /** UI side: a typed proxy for the worker's object. Resolves once the worker is ready. */
 export function connect<T>(worker: Worker): Promise<Remote<T>> {
   let next = 1;
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  pendingOf.set(worker, pending);
   return new Promise((resolveReady, rejectReady) => {
     worker.onerror = (e) => {
       const err = new Error(e.message || 'worker failed to start');
@@ -66,6 +89,7 @@ export function connect<T>(worker: Worker): Promise<Remote<T>> {
           get(_t, method) {
             if (method === 'then') return undefined; // not a thenable
             return (...args: unknown[]) => new Promise((resolve, reject) => {
+              if (!pendingOf.has(worker)) return reject(new Error('engine restarted'));
               const id = next++;
               pending.set(id, { resolve, reject });
               // Copies, never transfers, of arguments: the caller keeps its buffers.
