@@ -34,7 +34,7 @@ log, record problems and how they were solved, and rewrite **Next steps**.
   editing" ✔ removed, editing continues from a result; NOT SAVED ✔ two causes fixed
   (round 2: MuPDF TJ shift, check E; round 3: PDFium page-size flooring, check B1);
   logging ✔; slowness: first-run delay fixed, waiting for logs from larger documents.
-- **Spec C (speed and memory): in progress** (log §18). Done: C8 timing lines, C2 counting, C3 Check E, C6 redraws, C4 raw scan, C5 copies, buffers and clean-up saves.
+- **Spec C (speed and memory): in progress** (log §18). Done: C8 timing lines, C2 counting, C3 Check E, C6 redraws, C4 raw scan, C5 copies, buffers and clean-up saves, C7 parallel gate.
   Not published.
 - **Logs received:** 4 in `/Users/Shared/Lethe-logs/` (read with
   `LETHE_LOGS=/Users/Shared/Lethe-logs npm run logs`).
@@ -678,4 +678,15 @@ Check E on 35 pages: diff 1,362 ms, chars 417 ms, render 324 ms.
    clean-up: same page count, byte sizes equal on all 34, pixel-identical 2× renders, same
    text from all three engines, same Check C result (none unreachable).
    193 MB, Node: 784 → 201 ms, same output size. 452 / 5 / 30.
+8. **C7: the engines side by side in the gate.** `runGate` starts three chains at once:
+   MuPDF text → B → C → E (→ D); pdf.js text; PDFium text → B1. Check A runs as soon as the
+   three texts are in (on the UI thread, while MuPDF carries on). The results are assembled
+   exactly as before (same order, B's details still MuPDF B1, PDFium B1, B2, B3; every call
+   keeps its own `guarded`). `pixels` is reported active at the first of its two parts and
+   done/failed when both have ended. `afterTexts` is gone (folded into `runGate`).
+   Tests: new `tests/unit/gate-parallel.test.ts` (fake engines that log each call: pdf.js and
+   PDFium start before MuPDF's text ends; each engine's own calls stay in order; checks A–E
+   in order; throwing engines give the same messages as before). 455 / 5 / 30.
+   193 MB e2e, two runs each: Chromium 5.9 s, 4.7 s; WebKit 6.5 s, 6.7 s (after C5: 6.4 /
+   5.9 and 7.1 / 13.8 s).
 

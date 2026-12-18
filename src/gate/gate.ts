@@ -27,17 +27,6 @@ async function guarded<T>(fn: () => Promise<T>, onError: (msg: string) => T): Pr
   }
 }
 
-/** Extract output text with all three engines. An engine that cannot read the file fails closed. */
-async function afterTexts(engines: Engines, key: string, onStep: OnStep): Promise<Record<EngineId, string[] | { error: string }>> {
-  const out = {} as Record<EngineId, string[] | { error: string }>;
-  for (const e of ENGINES) {
-    onStep({ step: `text-${e}`, state: 'active' });
-    out[e] = await guarded<string[] | { error: string }>(() => engines[e].pageTexts(key), (error) => ({ error }));
-    onStep({ step: `text-${e}`, state: 'error' in out[e] ? 'failed' : 'done' });
-  }
-  return out;
-}
-
 export function checkA(
   list: SearchListEntry[],
   marks: Mark[],
@@ -124,60 +113,91 @@ export type GateInput = {
   dpi: number;
 };
 
+/**
+ * Runs the checks. The three engines live in their own workers, so they work side by side
+ * (SPEC_C C7): MuPDF text → B → C → E (→ D); pdf.js text; PDFium text → B1. Check A runs once
+ * all three texts are in. Each call keeps its own `guarded`, so an engine that fails still
+ * fails closed, and the result is assembled exactly as before.
+ */
 export async function runGate(engines: Engines, input: GateInput, onStep: OnStep = () => {}, onTiming: OnTiming = () => {}): Promise<GateResult> {
   const { marks, searchList, regions, mode } = input;
-  const checks: CheckResult[] = [];
-  let coverage: Record<string, EngineId[]> = {};
   const fail = (msg: string) => [{ message: msg }];
+  type Texts = string[] | { error: string };
 
-  // A: text
-  const after = await afterTexts(engines, 'output', onStep);
-  if (mode === 'normal') {
-    const a = checkA(searchList, marks, after);
-    checks.push(a.check);
-    coverage = a.coverage;
-  } else {
-    checks.push(checkAMaximum(after));
-    for (const m of marks) coverage[m.id] = [...ENGINES];
-  }
+  /** Output text from one engine; an engine that cannot read the file fails closed. */
+  const textOf = async (e: EngineId): Promise<Texts> => {
+    onStep({ step: `text-${e}`, state: 'active' });
+    const t = await guarded<Texts>(() => engines[e].pageTexts('output'), (error) => ({ error }));
+    onStep({ step: `text-${e}`, state: 'error' in t ? 'failed' : 'done' });
+    return t;
+  };
 
-  // B: pixels
-  onStep({ step: 'pixels', state: 'active' });
-  const b = await guarded(() => engines.mupdf.checkB('output', regions, { b2: mode === 'normal', b3: mode === 'normal' }), (e) => ({ b1: fail(`MuPDF could not render the file: ${e}`), b2: [], b3: [] }));
-  const b1p = await guarded(() => engines.pdfium.checkB1('output', regions), (e) => fail(`PDFium could not render the file: ${e}`));
-  const bDetails = [...b.b1, ...b1p, ...b.b2, ...b.b3];
-  checks.push(result('B', 'Pixels', bDetails, mode === 'normal' ? 'Pixels blacked out · rendered, images, drawings' : 'Pixels blacked out · 2 renderers'));
-  onStep({ step: 'pixels', state: bDetails.length ? 'failed' : 'done' });
+  // B has two parts in two workers: "pixels" is active from the first start to the last end.
+  type BMupdf = { b1: GateDetail[]; b2: GateDetail[]; b3: GateDetail[] };
+  let bMupdf: BMupdf | null = null, bPdfium: GateDetail[] | null = null, pixelsStarted = false;
+  const pixelsStart = () => { if (!pixelsStarted) { pixelsStarted = true; onStep({ step: 'pixels', state: 'active' }); } };
+  const bDetailsOf = (b: BMupdf, b1p: GateDetail[]) => [...b.b1, ...b1p, ...b.b2, ...b.b3];
+  const pixelsEnd = () => {
+    if (bMupdf && bPdfium) onStep({ step: 'pixels', state: bDetailsOf(bMupdf, bPdfium).length ? 'failed' : 'done' });
+  };
 
-  // C: structure
-  onStep({ step: 'structure', state: 'active' });
-  const needles = [...new Set(searchList.map((e) => e.needle))];
-  const cr = await guarded(() => engines.mupdf.checkC('output', needles, mode === 'maximum'), (e) => ({ details: fail(`The file structure could not be read: ${e}`), stats: {} as Record<string, number> }));
-  const c = cr.details;
-  for (const [k, ms] of Object.entries(cr.stats)) onTiming(`C.${k}`, Math.round(ms));
-  checks.push(result('C', 'File structure', c, 'Clean file · no metadata, no hidden parts'));
-  onStep({ step: 'structure', state: c.length ? 'failed' : 'done' });
+  const tMupdf = textOf('mupdf'), tPdfjs = textOf('pdfjs'), tPdfium = textOf('pdfium');
 
-  // E: nothing else changed (on the normal-mode redacted file in both modes)
-  onStep({ step: 'unchanged', state: 'active' });
-  const eKey = mode === 'normal' ? 'output' : 'intermediate';
-  const e = await guarded(() => engines.mupdf.checkE('working', eKey, regions), (err) => ({ e1: fail(`Comparison failed: ${err}`), e2: [] as GateDetail[], stats: {} as Record<string, number> }));
-  for (const [k, ms] of Object.entries(e.stats)) onTiming(`E.${k}`, Math.round(ms));
-  const eDetails = [...e.e1, ...e.e2];
-  checks.push(result('E', 'Nothing else changed', eDetails, 'Nothing else changed · text and pixels'));
-  onStep({ step: 'unchanged', state: eDetails.length ? 'failed' : 'done' });
+  // A: text, as soon as every engine has read the output.
+  const checkAP = Promise.all([tMupdf, tPdfjs, tPdfium]).then(([m, j, f]) => {
+    const after: Record<EngineId, Texts> = { mupdf: m, pdfjs: j, pdfium: f };
+    if (mode === 'normal') return checkA(searchList, marks, after);
+    const coverage: Record<string, EngineId[]> = {};
+    for (const mk of marks) coverage[mk.id] = [...ENGINES];
+    return { check: checkAMaximum(after), coverage };
+  });
 
-  // D: visual fidelity (Maximum mode)
-  if (mode === 'maximum') {
-    onStep({ step: 'visual', state: 'active' });
-    const d = await guarded(() => engines.mupdf.checkD('intermediate', 'output', input.dpi), (err) => fail(`Comparison failed: ${err}`));
-    checks.push(result('D', 'Page images', d, 'Page images match the pages'));
-    onStep({ step: 'visual', state: d.length ? 'failed' : 'done' });
-  }
+  // MuPDF: B (render, images, drawings), C, E, and D in Maximum mode.
+  const mupdfP = tMupdf.then(async () => {
+    pixelsStart();
+    bMupdf = await guarded(() => engines.mupdf.checkB('output', regions, { b2: mode === 'normal', b3: mode === 'normal' }), (e) => ({ b1: fail(`MuPDF could not render the file: ${e}`), b2: [], b3: [] }));
+    pixelsEnd();
+
+    onStep({ step: 'structure', state: 'active' });
+    const needles = [...new Set(searchList.map((x) => x.needle))];
+    const cr = await guarded(() => engines.mupdf.checkC('output', needles, mode === 'maximum'), (e) => ({ details: fail(`The file structure could not be read: ${e}`), stats: {} as Record<string, number> }));
+    for (const [k, ms] of Object.entries(cr.stats)) onTiming(`C.${k}`, Math.round(ms));
+    onStep({ step: 'structure', state: cr.details.length ? 'failed' : 'done' });
+
+    // E: nothing else changed (on the normal-mode redacted file in both modes)
+    onStep({ step: 'unchanged', state: 'active' });
+    const eKey = mode === 'normal' ? 'output' : 'intermediate';
+    const e = await guarded(() => engines.mupdf.checkE('working', eKey, regions), (err) => ({ e1: fail(`Comparison failed: ${err}`), e2: [] as GateDetail[], stats: {} as Record<string, number> }));
+    for (const [k, ms] of Object.entries(e.stats)) onTiming(`E.${k}`, Math.round(ms));
+    const eDetails = [...e.e1, ...e.e2];
+    onStep({ step: 'unchanged', state: eDetails.length ? 'failed' : 'done' });
+
+    let d: GateDetail[] | null = null;
+    if (mode === 'maximum') {
+      onStep({ step: 'visual', state: 'active' });
+      d = await guarded(() => engines.mupdf.checkD('intermediate', 'output', input.dpi), (err) => fail(`Comparison failed: ${err}`));
+      onStep({ step: 'visual', state: d.length ? 'failed' : 'done' });
+    }
+    return { c: cr.details, eDetails, d };
+  });
+
+  // PDFium: B1 with its own renderer.
+  const pdfiumP = tPdfium.then(async () => {
+    pixelsStart();
+    bPdfium = await guarded(() => engines.pdfium.checkB1('output', regions), (e) => fail(`PDFium could not render the file: ${e}`));
+    pixelsEnd();
+  });
+
+  const [a, m] = await Promise.all([checkAP, mupdfP, pdfiumP]);
+  const checks: CheckResult[] = [a.check];
+  checks.push(result('B', 'Pixels', bDetailsOf(bMupdf!, bPdfium!), mode === 'normal' ? 'Pixels blacked out · rendered, images, drawings' : 'Pixels blacked out · 2 renderers'));
+  checks.push(result('C', 'File structure', m.c, 'Clean file · no metadata, no hidden parts'));
+  checks.push(result('E', 'Nothing else changed', m.eDetails, 'Nothing else changed · text and pixels'));
+  if (m.d) checks.push(result('D', 'Page images', m.d, 'Page images match the pages'));
 
   checks.sort((x, y) => x.id.localeCompare(y.id));
   const passed = checks.every((c2) => c2.passed);
   const failed = checks.filter((c2) => !c2.passed);
   const overridable = !passed && failed.every((c2) => c2.id === 'E' && c2.details.length > 0 && c2.details.every((d) => d.part === 'E2'));
-  return { passed, checks, perMarkCoverage: coverage, mode, overridable };
+  return { passed, checks, perMarkCoverage: a.coverage, mode, overridable };
 }
