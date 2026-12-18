@@ -71,8 +71,15 @@ class Workers {
 
 /** MuPDF (WebAssembly) ran out of memory: its messages are "malloc (N bytes) failed" and similar. */
 const OUT_OF_MEMORY = /\b(malloc|realloc|calloc)\b.*\bfailed\b|out of memory/i;
-/** Files this large get a fresh MuPDF worker before every run after the first. */
+/** Files this large may get a fresh MuPDF worker before a run (see RESTART_HEAP_MB). */
 const LARGE_FILE = 64e6;
+/**
+ * Restart MuPDF before a run on a large file only when its heap is above this (it never shrinks;
+ * the limit is 2 GB). Restarting every run left old heaps for WebKit to reclaim and slowed later
+ * runs (owner's log 2026-12-19); since Check E skips unchanged pages, a run on a 193 MB file
+ * peaks near 0.87 GB and the heap is reused run after run.
+ */
+const RESTART_HEAP_MB = 1000;
 const isOutOfMemory = (gate: GateResult) => gate.checks.some((c) => c.details.some((d) => OUT_OF_MEMORY.test(d.message)));
 
 /** The original file is not kept once the working copy exists (SPEC_C C5.1): it is never read again. */
@@ -643,9 +650,10 @@ export class App {
       return once();
     };
     try {
-      if (this.mupdfRuns > 0 && this.doc.working.length > LARGE_FILE) {
-        // MuPDF's heap never shrinks: start each run on a large file with a clean one.
-        await timed('mupdf-restart', { bytes: this.doc.working.length }, () => this.workers!.restartMupdf(this.doc!.working));
+      const heapMB = this.mupdfRuns > 0 && this.doc.working.length > LARGE_FILE ? (await this.workers!.engines.mupdf.memory()).heapMB : 0;
+      if (heapMB > RESTART_HEAP_MB || heapMB < 0) {
+        // MuPDF's heap never shrinks: start with a clean one when it is high (or unknown).
+        await timed('mupdf-restart', { bytes: this.doc.working.length, heapMB }, () => this.workers!.restartMupdf(this.doc!.working));
         this.chars.clear();
         this.mupdfRuns = 0;
       }
@@ -659,6 +667,7 @@ export class App {
         r = await retry('error');
       }
       log('gate', { passed: r.gate.passed, ms: Math.round(performance.now() - t0), outBytes: r.output.length, failed: r.gate.checks.filter((c) => !c.passed).map((c) => c.id).join(' ') });
+      void this.logMemory();
       for (const c of r.gate.checks) {
         if (c.passed) continue;
         for (const d of c.details.slice(0, 40)) {
@@ -750,6 +759,16 @@ export class App {
     if (s.state === 'saving') return h('p', { class: 'notice', role: 'status' }, icon('download', 14), 'Saving…');
     if (s.state === 'saved') return h('p', { class: 'notice ok', role: 'status' }, icon('check', 14), h('span', {}, 'Saved to Downloads as ', h('strong', {}, s.name)));
     return h('p', { class: 'notice bad', role: 'alert' }, icon('x', 14), s.why);
+  }
+
+  /** After a run: each engine's heap and the documents it holds, in MB (numbers only). */
+  private async logMemory(): Promise<void> {
+    const e = this.workers?.engines;
+    if (!e) return;
+    try {
+      const [mu, pj, pf] = await Promise.all([e.mupdf.memory(), e.pdfjs.memory(), e.pdfium.memory()]);
+      log('mem', { mupdfHeapMB: mu.heapMB, mupdfHeldMB: mu.heldMB, pdfjsHeldMB: pj.heldMB, pdfiumHeapMB: pf.heapMB, pdfiumHeldMB: pf.heldMB });
+    } catch { /* diagnostics only */ }
   }
 
   /** Leave a result (its output is discarded) and continue editing. */

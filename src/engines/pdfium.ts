@@ -16,6 +16,15 @@ export class PdfiumEngine {
   unload(key: string): void { this.docs.delete(key); this.texts.delete(key); }
   clear(): void { this.docs.clear(); this.texts.clear(); }
 
+  /** For the log: heap size and bytes of documents held, in MB (-1 = unknown). */
+  memory(): { heapMB: number; heldMB: number } {
+    let held = 0;
+    for (const b of this.docs.values()) held += b.length;
+    // The binding keeps its Emscripten module private; its heap view is read for the log only.
+    const heap = (this.lib as unknown as { module?: { HEAPU8?: Uint8Array } }).module?.HEAPU8?.length;
+    return { heapMB: heap === undefined ? -1 : Math.round(heap / 1e6), heldMB: Math.round(held / 1e6) };
+  }
+
   private async open(key: string) {
     const bytes = this.docs.get(key);
     if (!bytes) throw new Error(`no document "${key}"`);

@@ -1,7 +1,7 @@
 // The MuPDF engine as one object. Runs inside the MuPDF worker in the app, and directly in Node
 // for the test suite. Documents are held as bytes under a key ('working', 'output', ...).
 
-import { type Stats, mupdf, pageInfo, pageChars, charsToWords, mappedFromChars, textFromChars, renderPage, toRGBA, NeedsPasswordError } from './util';
+import { type Stats, timeInto, heapBytes, mupdf, pageInfo, pageChars, charsToWords, mappedFromChars, textFromChars, renderPage, toRGBA, NeedsPasswordError } from './util';
 import { flatten, type OpenInfo } from './flatten';
 import { applyStage, cleanStage, rasterise, type RedactFaults, type RasterFaults } from './redact';
 import { checkB1, checkB2, checkB3, checkE, checkD } from './checks';
@@ -52,6 +52,25 @@ export class MupdfEngine {
   unload(key: string): void {
     this.drop(key);
     this.docs.delete(key);
+  }
+
+  /**
+   * After a run: drop the output and intermediate copies (the UI keeps the output bytes for
+   * Download) and empty MuPDF's cache of decoded images, so a large file's copies do not sit in
+   * memory while the user keeps marking (owner's log 2026-12-19).
+   */
+  release(): void {
+    this.unload('output');
+    this.unload('intermediate');
+    mupdf.emptyStore();
+  }
+
+  /** For the log: heap size and bytes of documents held, in MB (-1 = unknown). */
+  memory(): { heapMB: number; heldMB: number } {
+    let held = 0;
+    for (const b of this.docs.values()) held += b.length;
+    const heap = heapBytes();
+    return { heapMB: heap < 0 ? -1 : Math.round(heap / 1e6), heldMB: Math.round(held / 1e6) };
   }
 
   clear(): void {
@@ -305,7 +324,8 @@ export class MupdfEngine {
   /** Check C, with milliseconds per part for the log. */
   checkC(key: string, needles: string[], maximum: boolean): { details: GateDetail[]; stats: Stats } {
     const stats: Stats = {};
-    return { details: checkStructure(this.get(key), { maximum, needles }, stats), stats };
+    const doc = timeInto(stats, 'open', () => this.open(key)); // usually already open (text, Check B)
+    return { details: checkStructure(this.get(key), { maximum, needles }, stats, doc), stats };
   }
 
   /** Check E, with milliseconds per part for the log. */

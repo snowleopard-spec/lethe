@@ -56,6 +56,8 @@ export type RunOptions = {
   rasterFaults?: RasterFaults;
   /** Negative-test hook: compute "before" counts from this key instead of 'working'. */
   beforeKey?: string;
+  /** Tests only: keep the engines' copies of the output after the run. */
+  keepOutput?: boolean;
 };
 
 export type RunResult = { output: Uint8Array; gate: GateResult; searchList: SearchListEntry[] };
@@ -89,5 +91,7 @@ export async function redactAndVerify(engines: Engines, marks: Mark[], opts: Run
   await timedStep(onTiming, 'load-output', () => Promise.all([engines.pdfjs.load('output', output), engines.pdfium.load('output', output)]));
 
   const gate = await runGate(engines, { marks, searchList, regions, mode: opts.mode, dpi: opts.dpi }, onStep, onTiming);
+  // Free each engine's copy of the output: only the caller's copy is needed from here on.
+  if (!opts.keepOutput) await Promise.all([engines.mupdf.release(), engines.pdfjs.unload('output'), engines.pdfium.unload('output')]);
   return { output, gate, searchList };
 }

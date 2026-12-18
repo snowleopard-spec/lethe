@@ -1,3 +1,4 @@
+import { wasmModule } from './heap'; // first: before 'mupdf' loads
 import * as mupdf from 'mupdf';
 import type { Char, Matrix, PageInfo, PdfQuad, Word } from '../../model/types';
 import { normaliseMapped, type Mapped } from '../../model/normalise';
@@ -194,4 +195,9 @@ export function randomId(): Uint8Array {
   const b = new Uint8Array(16);
   crypto.getRandomValues(b);
   return b;
+}
+
+/** MuPDF's wasm heap size in bytes (it only grows, so this is also the run's peak), or -1. */
+export function heapBytes(): number {
+  return wasmModule.HEAPU8?.length ?? -1;
 }

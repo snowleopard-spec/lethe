@@ -70,6 +70,10 @@ for (const [id, ev] of sessions) {
     if (other.length) console.log(`    timings: ${other.map((x) => `${x.what} ${x.ms}`).join(' · ')} ms`);
     console.log(`    steps: ${steps.map((s) => `${s.step}${s.state === 'failed' ? '✗' : ''} ${s.ms}`).join(' · ')} ms`);
     if (g?.ev === 'gate') console.log(`    gate: ${g.passed ? 'PASSED' : `FAILED (${g.failed})`} in ${g.ms} ms`);
+    const restart = after.slice(0, g ? after.indexOf(g) : undefined).find((x) => x.ev === 'mupdf-restart');
+    if (restart) console.log(`    MuPDF restarted first: ${restart.ms} ms`);
+    const mem = g ? after.slice(after.indexOf(g)).find((x) => x.ev === 'mem' || x.ev === 'apply') : undefined;
+    if (mem?.ev === 'mem') console.log(`    memory after (MB): MuPDF heap ${mem.mupdfHeapMB}, holds ${mem.mupdfHeldMB} · pdf.js holds ${mem.pdfjsHeldMB} · PDFium heap ${mem.pdfiumHeapMB}, holds ${mem.pdfiumHeldMB}`);
     if (g?.ev === 'apply-error') console.log(`    error: ${g.error}`);
     const details = after.slice(0, after.findIndex((x) => x.ev === 'apply') >>> 0).filter((x) => x.ev === 'gate-detail');
     for (const d of details.slice(0, 20)) console.log(`    ${d.check} p${(d.page ?? -1) + 1} ${d.engine ?? ''} ${d.region ? `[${d.region.join(', ')}]` : ''} ${d.message ?? `(+${d.more} more)`}`);

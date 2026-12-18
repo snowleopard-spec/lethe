@@ -262,11 +262,15 @@ function rawStructure(bytes: Uint8Array, fail: Fail): void {
 
 export type StructureOptions = { maximum: boolean; needles: string[] };
 
-export function checkStructure(bytes: Uint8Array, opts: StructureOptions, stats?: Stats): GateDetail[] {
+/**
+ * `parsed`: the same bytes already opened by the caller (read-only use), so a large file is not
+ * copied into MuPDF's heap a second time (owner's log 2026-12-19). Left open when given.
+ */
+export function checkStructure(bytes: Uint8Array, opts: StructureOptions, stats?: Stats, parsed?: mupdf.PDFDocument): GateDetail[] {
   const out: GateDetail[] = [];
   const fail: Fail = (d) => { if (out.length < 200) out.push(d); };
   timeInto(stats, 'raw', () => rawStructure(bytes, fail));
-  const doc = timeInto(stats, 'open', () => new mupdf.PDFDocument(bytes)); // MuPDF copies the bytes into its heap
+  const doc = parsed ?? timeInto(stats, 'open', () => new mupdf.PDFDocument(bytes)); // MuPDF copies the bytes into its heap
   try {
     // Rule 2 (disallowed keys anywhere) and rule 5 (strings outside content streams).
     const strings: string[] = [];
@@ -347,7 +351,7 @@ export function checkStructure(bytes: Uint8Array, opts: StructureOptions, stats?
     if (e instanceof ContentSyntaxError) fail({ message: `A content stream could not be parsed: ${e.message}` });
     else throw e;
   } finally {
-    doc.destroy?.();
+    if (!parsed) doc.destroy?.();
   }
   return out;
 }

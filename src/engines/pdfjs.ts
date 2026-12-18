@@ -16,6 +16,13 @@ export class PdfjsEngine {
   unload(key: string): void { this.docs.delete(key); this.texts.delete(key); }
   clear(): void { this.docs.clear(); this.texts.clear(); }
 
+  /** For the log: bytes of documents held, in MB (pdf.js's own memory is not visible). */
+  memory(): { heldMB: number } {
+    let held = 0;
+    for (const b of this.docs.values()) held += b.length;
+    return { heldMB: Math.round(held / 1e6) };
+  }
+
   pageTexts(key: string): Promise<string[]> {
     let t = this.texts.get(key);
     if (!t) {
@@ -29,8 +36,11 @@ export class PdfjsEngine {
   private async extractTexts(key: string): Promise<string[]> {
     const bytes = this.docs.get(key);
     if (!bytes) throw new Error(`no document "${key}"`);
+    // pdf.js takes the bytes over (it transfers them to its own worker): hand over this
+    // engine's copy rather than make another. The texts stay cached under the key.
+    this.docs.delete(key);
     const task = this.lib.getDocument({
-      data: bytes.slice(),
+      data: bytes,
       cMapUrl: this.opts.cMapUrl,
       cMapPacked: true,
       standardFontDataUrl: this.opts.standardFontDataUrl,
