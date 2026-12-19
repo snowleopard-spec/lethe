@@ -7,9 +7,9 @@ describe('sizeNotice', () => {
     expect(sizeNotice(200e6)).toBeNull();
   });
   it('warns near the limit', () => {
-    expect(sizeNotice(230e6)).toMatch(/230 MB, close to the size limit/);
+    expect(sizeNotice(230e6)).toMatch(/230 MB, close to the 250 MB limit/);
   });
   it('says likely too large above the limit', () => {
-    expect(sizeNotice(386e6)).toMatch(/386 MB, likely too large.*Split it/);
+    expect(sizeNotice(386e6)).toMatch(/386 MB, likely too large.*Split it first/);
   });
 });

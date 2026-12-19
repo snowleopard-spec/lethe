@@ -37,7 +37,7 @@ const STEP_LABELS: Record<StepId, string> = {
   visual: 'Checking page images',
 };
 
-const MAX_TRADEOFFS = 'Maximum protection: every page becomes a picture of what is visible.\n• No selectable or searchable text\n• Larger files\n• Not readable by screen readers\n• Small text slightly softer';
+const MAX_TRADEOFFS = 'Maximum protection: pages become pictures.\n• No selectable text\n• Larger files\n• No screen readers';
 
 /** One set of engine workers per document; terminated (memory and all) when the document closes. */
 class Workers {
@@ -696,7 +696,7 @@ export class App {
     } catch (e) {
       this.result = {
         gate: { passed: false, mode: this.maximum ? 'maximum' : 'normal', perMarkCoverage: {}, checks: [{ id: 'C', name: 'Pipeline', passed: false, summary: 'Stopped', details: [{ message: OUT_OF_MEMORY.test(String(e instanceof Error ? e.message : e))
-          ? `Not enough memory for this ${Math.round(this.doc.working.length / 1e6)} MB PDF. Split it into smaller files and redact them one at a time.`
+          ? `Not enough memory for this ${Math.round(this.doc.working.length / 1e6)} MB PDF. Split it first.`
           : `Redaction stopped: ${e instanceof Error ? e.message : String(e)}` }] }] },
         output: new Uint8Array(0),
         name: '',
@@ -748,7 +748,7 @@ export class App {
       this.saveTimer = window.setTimeout(() => {
         if (this.save?.state !== 'saving') return;
         log('download-done', { ok: false, why: 'timeout' });
-        this.save = { state: 'failed', why: 'Lethe could not confirm the save. Check your Downloads folder, or try again.' };
+        this.save = { state: 'failed', why: 'Lethe could not confirm the save. Check Downloads.' };
         this.renderPanel();
       }, SAVE_TIMEOUT_MS);
       this.renderPanel();
@@ -765,7 +765,7 @@ export class App {
     log('download-done', { ok: r.ok, sizeOk, bytes: r.bytes, suffix: Number(/ \((\d+)\)\.[^.]*$/.exec(r.name ?? '')?.[1] ?? 0) });
     this.save = r.ok && sizeOk && r.name
       ? { state: 'saved', name: r.name }
-      : { state: 'failed', why: !r.ok ? 'The file was not saved. Try again.' : `The saved file has the wrong size (${r.bytes ?? 0} of ${expected} bytes). Delete it from Downloads and try again.` };
+      : { state: 'failed', why: !r.ok ? 'The file was not saved. Try again.' : `Saved file has the wrong size (${r.bytes ?? 0} of ${expected} bytes). Delete it and try again.` };
     this.renderPanel();
   }
 
@@ -891,7 +891,7 @@ export class App {
       input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
       this.stage.append(h('form', { class: 'dialog', onsubmit: (e: Event) => { e.preventDefault(); submit(); } },
         h('h2', {}, 'This PDF is password-protected'),
-        h('p', {}, 'Enter its password to open it. The redacted copy is saved without a password.'),
+        h('p', {}, 'Enter its password. The redacted copy has none.'),
         input,
         this.passwordError ? h('span', { class: 'error-text', role: 'alert' }, 'That password did not open the file.') : null,
         h('button', { type: 'submit', class: 'primary' }, 'Open'),
@@ -987,10 +987,10 @@ export class App {
     const scroll = h('div', { class: 'panel-scroll' });
     const tooBig = this.doc ? sizeNotice(this.doc.working.length) : null;
     if (tooBig) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14), tooBig));
-    if (this.doc?.info.signed) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14), 'This PDF is digitally signed. Redacting removes the signatures and they will no longer be valid.'));
-    if (this.doc?.info.encrypted) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('lock', 14), 'Password-protected original. The redacted copy is saved without a password.'));
-    if (this.doc && this.doc.info.hiddenContentRemoved > 0) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14), `Content in hidden layers was found and is removed (${this.doc.info.hiddenContentRemoved} item${this.doc.info.hiddenContentRemoved > 1 ? 's' : ''}).`));
-    if (!count) scroll.append(h('p', { class: 'empty-list' }, this.doc ? (this.tool === 'text' ? 'Drag across words to mark them, draw a box, or use Find & mark all.' : 'Drag a box over anything to remove it: text, pictures, signatures.') : 'Open a PDF to start.'));
+    if (this.doc?.info.signed) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14), 'Signed PDF: redacting removes the signatures.'));
+    if (this.doc?.info.encrypted) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('lock', 14), 'The redacted copy is saved without a password.'));
+    if (this.doc && this.doc.info.hiddenContentRemoved > 0) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14), `Hidden layers removed (${this.doc.info.hiddenContentRemoved}).`));
+    if (!count) scroll.append(h('p', { class: 'empty-list' }, this.doc ? (this.tool === 'text' ? 'Drag across words, draw a box, or Find & mark all.' : 'Drag a box over anything to remove it.') : 'Open a PDF to start.'));
     scroll.append(this.marksList());
     this.panel.append(scroll);
 
@@ -1089,7 +1089,7 @@ export class App {
     if (saved) scroll.append(saved);
     if (this.leftOut.length) {
       scroll.append(h('div', { class: 'notice warn', role: 'note' }, icon('alert', 14),
-        h('span', {}, 'Left unredacted at your request; still readable in this file: ', h('strong', {}, this.leftOut.join('; ')), '.')));
+        h('span', {}, 'Left unredacted: ', h('strong', {}, this.leftOut.join('; ')))));
     }
     if (!passed && this.accepted) {
       scroll.append(h('div', { class: 'notice warn', role: 'note' }, icon('alert', 14),
@@ -1099,9 +1099,9 @@ export class App {
     if (leavable && this.confirmLeaveOut) {
       scroll.append(h('div', { class: 'notice warn confirm-leave', role: 'alertdialog', 'aria-label': 'Leave marks unredacted' }, icon('alert', 14),
         h('span', {},
-          `${leavable.length === 1 ? 'This mark' : `These ${leavable.length} marks`} could not be verified. If you go on, ${leavable.length === 1 ? 'it is' : 'they are'} left unredacted and stay readable in the saved file: `,
+          `Leave unverified ${leavable.length === 1 ? 'mark' : 'marks'} unredacted: `,
           h('strong', {}, leavable.map((m) => `${this.markLabel(m)}, page ${m.page + 1}`).join('; ')),
-          '. Everything else is redacted and verified again.')));
+          '. The rest is redacted again.')));
     }
     if (passed) {
       const ul = h('ul', { class: 'checks' });
@@ -1115,7 +1115,7 @@ export class App {
     } else {
       if (r.gate.overridable) {
         scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14),
-          'Everything you marked is verified gone. The only problem is small changes elsewhere on the page, listed below: click one to see it outlined. If they look acceptable, accept the redaction.'));
+          'Marked content verified gone. Only small changes elsewhere: click one to see it.'));
       }
       for (const c of r.gate.checks.filter((x) => !x.passed)) {
         for (const d of c.details) {
@@ -1151,10 +1151,10 @@ export class App {
     }
     foot.append(...this.modeControls());
     foot.append(h('div', { class: 'foot-note' }, passed || this.accepted
-      ? 'To redact more, keep marking, or change a mark or the mode: this result is then discarded.'
+      ? 'Changing a mark or the mode discards this result.'
       : r.gate.overridable
-        ? 'Accept redaction keeps these small changes. Or adjust the marks or the mode and Redact & verify again.'
-        : 'Adjust the marks or the mode and Redact & verify again, or accept the redaction as it is.'));
+        ? 'Accept, or adjust and Redact & verify again.'
+        : 'Accept, or adjust and Redact & verify again.'));
     this.panel.append(foot);
   }
 

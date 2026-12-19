@@ -11,10 +11,10 @@ export const NEAR_LIMIT = 200e6;
 export function sizeNotice(bytes: number): string | null {
   const mb = Math.round(bytes / 1e6);
   if (bytes > LIKELY_TOO_LARGE) {
-    return `This PDF is ${mb} MB, likely too large to redact (the limit is about 250 MB). Split it into smaller files first and redact them one at a time.`;
+    return `This PDF is ${mb} MB, likely too large (limit about 250 MB). Split it first.`;
   }
   if (bytes > NEAR_LIMIT) {
-    return `This PDF is ${mb} MB, close to the size limit of about 250 MB. If redaction stops for lack of memory, split it into smaller files.`;
+    return `This PDF is ${mb} MB, close to the 250 MB limit.`;
   }
   return null;
 }

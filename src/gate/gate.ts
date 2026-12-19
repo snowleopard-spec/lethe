@@ -68,7 +68,7 @@ export function checkA(
     }
     const enough = verifying.length >= 2 || (entry.source === 'text-under-area' && verifying.length === 0);
     if (!enough) {
-      details.push({ page, markId: entry.markId, message: `could not independently verify: page ${page + 1} ("${entry.needle}" is read differently by the engines; use a box mark there instead)` });
+      details.push({ page, markId: entry.markId, message: `could not independently verify: page ${page + 1}, "${entry.needle}" reads differently per engine. Use a box mark.` });
     }
     if (entry.source === 'marked-text') minVerified = Math.min(minVerified, verifying.length);
     const prev = coverage[entry.markId];

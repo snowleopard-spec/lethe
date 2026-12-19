@@ -154,7 +154,7 @@ test('Redact the rest: a mark that cannot be verified is left out only after con
   await expect(page.locator('.panel-head h2')).toHaveText(/Not saved/i);
   await page.getByRole('button', { name: 'Redact the rest…' }).click();
   const confirm = page.getByRole('alertdialog', { name: 'Leave marks unredacted' });
-  await expect(confirm).toContainText('could not be verified');
+  await expect(confirm).toContainText('Leave unverified mark unredacted');
   await expect(confirm).toContainText('Box');
   // Cancel keeps the failed result as it was.
   await page.getByRole('button', { name: 'Cancel' }).click();
@@ -163,7 +163,7 @@ test('Redact the rest: a mark that cannot be verified is left out only after con
   await page.getByRole('button', { name: 'Redact the rest…' }).click();
   await page.getByRole('button', { name: 'Leave it unredacted, redact the rest' }).click();
   await expect(page.locator('.panel-head h2')).toHaveText(/Verified/i, { timeout: 60_000 });
-  await expect(page.locator('.notice.warn')).toContainText('Left unredacted at your request');
+  await expect(page.locator('.notice.warn')).toContainText('Left unredacted:');
   await expect(page.locator('.notice.warn')).toContainText('page 1');
   await expect(page.locator('.panel .mark-row')).toHaveCount(1);
   await expect(page.getByRole('button', { name: 'Download' })).toBeVisible();
