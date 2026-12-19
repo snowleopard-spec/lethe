@@ -97,6 +97,10 @@ export class App {
   private phase: Phase = 'empty';
   /** Redact & verify runs since the MuPDF worker was (re)started. */
   private mupdfRuns = 0;
+  /** "Redact the rest": the confirmation is showing under a failed result. */
+  private confirmLeaveOut = false;
+  /** Marks the user chose to leave unredacted for the current result (labels, shown in it). */
+  private leftOut: string[] = [];
   private workers: Workers | null = null;
   private doc: Doc | null = null;
   private pendingFile: { name: string; bytes: Uint8Array } | null = null;
@@ -250,6 +254,8 @@ export class App {
     this.renderToken++;
     this.thumbs = [];
     this.steps.clear();
+    this.confirmLeaveOut = false;
+    this.leftOut = [];
     this.page = 0;
     this.zoom = 1;
     this.maximum = false; // not persisted (§4.4)
@@ -772,8 +778,10 @@ export class App {
   }
 
   /** Leave a result (its output is discarded) and continue editing. */
-  private leaveResult(why: 'mark-change' | 'setting'): void {
+  private leaveResult(why: 'mark-change' | 'setting' | 'left-out'): void {
     log('back-to-editing', { marks: this.marks.length, why });
+    this.confirmLeaveOut = false;
+    this.leftOut = [];
     this.phase = 'editing';
     this.result = null;
     this.save = null;
@@ -1031,6 +1039,32 @@ export class App {
     return out;
   }
 
+  /**
+   * The marks a failed result can leave out ("Redact the rest"): only when every failure names
+   * its mark (checks A and B), and at least one mark would remain. Otherwise null.
+   */
+  private leavableMarks(gate: GateResult): Mark[] | null {
+    const failed = gate.checks.filter((c) => !c.passed).flatMap((c) => c.details);
+    if (!failed.length || failed.some((d) => !d.markId)) return null;
+    const ids = new Set(failed.map((d) => d.markId!));
+    const out = this.marks.filter((m) => ids.has(m.id));
+    if (out.length !== ids.size || out.length === this.marks.length) return null;
+    return out;
+  }
+
+  /** The user confirmed: drop these marks and redact and verify the rest, as a new run. */
+  private redactTheRest(out: Mark[]): void {
+    const ids = new Set(out.map((m) => m.id));
+    const labels = out.map((m) => `${this.markLabel(m)}, page ${m.page + 1}`);
+    log('left-out', { marks: out.length, remaining: this.marks.length - out.length });
+    this.leaveResult('left-out');
+    this.marks = this.marks.filter((m) => !ids.has(m.id));
+    if (this.selected && ids.has(this.selected)) this.selected = null;
+    this.leftOut = labels;
+    void this.refreshDuplicates();
+    void this.apply();
+  }
+
   private renderReport(): void {
     const r = this.result!;
     const passed = this.phase === 'passed';
@@ -1040,6 +1074,18 @@ export class App {
     const scroll = h('div', { class: 'panel-scroll' });
     const saved = this.saveNotice();
     if (saved) scroll.append(saved);
+    if (this.leftOut.length) {
+      scroll.append(h('div', { class: 'notice warn', role: 'note' }, icon('alert', 14),
+        h('span', {}, 'Left unredacted at your request; still readable in this file: ', h('strong', {}, this.leftOut.join('; ')), '.')));
+    }
+    const leavable = passed ? null : this.leavableMarks(r.gate);
+    if (leavable && this.confirmLeaveOut) {
+      scroll.append(h('div', { class: 'notice warn confirm-leave', role: 'alertdialog', 'aria-label': 'Leave marks unredacted' }, icon('alert', 14),
+        h('span', {},
+          `${leavable.length === 1 ? 'This mark' : `These ${leavable.length} marks`} could not be verified. If you go on, ${leavable.length === 1 ? 'it is' : 'they are'} left unredacted and stay readable in the saved file: `,
+          h('strong', {}, leavable.map((m) => `${this.markLabel(m)}, page ${m.page + 1}`).join('; ')),
+          '. Everything else is redacted and verified again.')));
+    }
     if (passed) {
       const ul = h('ul', { class: 'checks' });
       for (const c of r.gate.checks) ul.append(h('li', { class: 'check ok' }, h('span', { class: 'ci' }, icon('check', 15)), h('span', {}, c.summary)));
@@ -1078,6 +1124,11 @@ export class App {
     const foot = h('div', { class: 'panel-foot' });
     if (passed) foot.append(h('button', { type: 'button', class: 'primary light', onclick: () => this.download() }, icon('download', 16), 'Download'));
     else if (r.gate.overridable) foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => this.download(true) }, icon('download', 16), 'Save anyway'));
+    else if (leavable && !this.confirmLeaveOut) foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => { this.confirmLeaveOut = true; this.renderPanel(); } }, 'Redact the rest…'));
+    else if (leavable) {
+      foot.append(h('button', { type: 'button', class: 'primary', onclick: () => this.redactTheRest(leavable) }, `Leave ${leavable.length === 1 ? 'it' : 'them'} unredacted, redact the rest`));
+      foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => { this.confirmLeaveOut = false; this.renderPanel(); } }, 'Cancel'));
+    }
     foot.append(...this.modeControls());
     foot.append(h('div', { class: 'foot-note' }, passed
       ? 'To redact more, keep marking, or change a mark or the mode: this result is then discarded.'

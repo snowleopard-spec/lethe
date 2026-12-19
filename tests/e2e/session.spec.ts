@@ -137,6 +137,54 @@ test('under a passed result: per-mark coverage, and removing a mark continues ed
   await expect(page.getByRole('button', { name: 'Download' })).toHaveCount(0);
 });
 
+test('Redact the rest: a mark that cannot be verified is left out only after confirming, and named in the result', async ({ page }) => {
+  await open(page, '24-vector-signature.pdf');
+  await page.waitForSelector('.page canvas.render');
+  await findAndMark(page, 'the landlord');
+  await page.getByRole('button', { name: 'Box' }).click();
+  const b = (await page.locator('.page').boundingBox())!;
+  const k = b.width / 612;
+  // A box cutting through the signature drawing: Check B3 fails on it (as in the test above).
+  await page.mouse.move(b.x + 80 * k, b.y + (792 - 505) * k);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 140 * k, b.y + (792 - 475) * k, { steps: 4 });
+  await page.mouse.up();
+  await expect(page.locator('.mark-row')).toHaveCount(2);
+  await redact(page);
+  await expect(page.locator('.panel-head h2')).toHaveText(/Not saved/i);
+  await page.getByRole('button', { name: 'Redact the rest…' }).click();
+  const confirm = page.getByRole('alertdialog', { name: 'Leave marks unredacted' });
+  await expect(confirm).toContainText('could not be verified');
+  await expect(confirm).toContainText('Box');
+  // Cancel keeps the failed result as it was.
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Download' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Redact the rest…' }).click();
+  await page.getByRole('button', { name: 'Leave it unredacted, redact the rest' }).click();
+  await expect(page.locator('.panel-head h2')).toHaveText(/Verified/i, { timeout: 60_000 });
+  await expect(page.locator('.notice.warn')).toContainText('Left unredacted at your request');
+  await expect(page.locator('.notice.warn')).toContainText('page 1');
+  await expect(page.locator('.panel .mark-row')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Download' })).toBeVisible();
+});
+
+test('Redact the rest is not offered when a failure names no mark', async ({ page }) => {
+  await open(page, '24-vector-signature.pdf');
+  await page.waitForSelector('.page canvas.render');
+  await page.getByRole('button', { name: 'Box' }).click();
+  const b = (await page.locator('.page').boundingBox())!;
+  const k = b.width / 612;
+  await page.mouse.move(b.x + 80 * k, b.y + (792 - 505) * k);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 140 * k, b.y + (792 - 475) * k, { steps: 4 });
+  await page.mouse.up();
+  await redact(page);
+  await expect(page.locator('.panel-head h2')).toHaveText(/Not saved/i);
+  // The only mark failed: nothing would remain to redact.
+  await expect(page.getByRole('button', { name: 'Redact the rest…' })).toHaveCount(0);
+});
+
 test('encrypted PDF: password prompt, then redaction to an unencrypted copy', async ({ page }) => {
   await open(page, '26-encrypted.pdf');
   await page.getByLabel('Password').fill('wrong');

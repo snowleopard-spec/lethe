@@ -19,6 +19,7 @@
   --mark-tint: rgba(255, 92, 77, 0.14);
   --area-tint: rgba(255, 92, 77, 0.06);
   --ok: #5FD49A;
+  --warn: #F2B84B;
   --paper: #FAFAF7;
   --focus: #EDEDEF;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
@@ -175,6 +176,8 @@ kbd { font: inherit; padding: 1px 5px; border: 1px solid var(--border); border-r
 .panel-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 12px 12px; }
 .notice.ok { color: var(--ok); border-color: var(--ok); }
 .notice.bad { color: var(--accent); border-color: var(--accent); }
+.notice.warn { color: var(--warn); border-color: var(--warn); }
+.notice.warn strong { color: var(--text); font-weight: 600; }
 .notice { margin: 0 10px 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-2); font-size: 12px; display: flex; gap: 8px; }
 .empty-list { padding: 8px 10px; color: var(--muted); font-size: 12px; }
 
