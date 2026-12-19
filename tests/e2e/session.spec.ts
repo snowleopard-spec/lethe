@@ -211,8 +211,7 @@ test('Accept redaction is always offered on a failed result: one click, then one
   // Accepting saves nothing yet: the result gets the normal Download; no confirmation step.
   await expect(page.getByRole('alertdialog')).toHaveCount(0);
   await expect(page.locator('.panel-head h2')).toHaveText(/Accepted · not verified/i);
-  await expect(page.locator('.notice.warn')).toContainText('without passing every check');
-  await expect(page.locator('.notice.warn')).toContainText('Check B');
+  await expect(page.locator('.notice.warn')).toHaveText('Redaction accepted without passing every check');
   await expect(accept).toHaveCount(0); // no loop back
   await expect(page.locator('.page')).toHaveClass(/\bdone\b/);
   await page.waitForTimeout(300);

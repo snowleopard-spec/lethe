@@ -11,7 +11,7 @@ import type { PdfiumEngine } from '../engines/pdfium';
 import { openDocument, redactAndVerify } from '../pipeline/run';
 import type { StepId } from '../gate/gate';
 import { ENGINE_NAMES } from '../gate/gate';
-import type { Char, EngineId, GateDetail, GateResult, Mark, PageInfo, PdfQuad, PdfRect } from '../model/types';
+import type { Char, EngineId, GateResult, Mark, PageInfo, PdfQuad, PdfRect } from '../model/types';
 import type { OpenInfo } from '../engines/mupdf/flatten';
 import { pageQuadToUser, screenRectToUser } from '../model/coords';
 import { quadBBox, quadsIntersect, rectToQuad, transformQuad, normRect } from '../model/geometry';
@@ -1078,18 +1078,6 @@ export class App {
     void this.apply();
   }
 
-  /** Plain-language list of what a failed result may still hold: one line per check, page and mark. */
-  private failureSummary(gate: GateResult): string[] {
-    const out = new Set<string>();
-    for (const c of gate.checks.filter((x) => !x.passed)) {
-      for (const d of c.details.length ? c.details : [{} as GateDetail]) {
-        const mark = d.markId ? this.marks.find((m) => m.id === d.markId) : undefined;
-        out.add([`Check ${c.id} (${c.name})`, d.page !== undefined ? `page ${d.page + 1}` : '', mark ? `mark “${this.markLabel(mark)}”` : ''].filter(Boolean).join(', '));
-      }
-    }
-    return [...out];
-  }
-
   private renderReport(): void {
     const r = this.result!;
     const passed = this.phase === 'passed';
@@ -1105,7 +1093,7 @@ export class App {
     }
     if (!passed && this.accepted) {
       scroll.append(h('div', { class: 'notice warn', role: 'note' }, icon('alert', 14),
-        h('span', {}, 'Accepted at your request without passing every check. After downloading, look at these places in the file: ', h('strong', {}, this.failureSummary(r.gate).join('; ')), '.')));
+        h('span', {}, 'Redaction accepted without passing every check')));
     }
     const leavable = passed ? null : this.leavableMarks(r.gate);
     if (leavable && this.confirmLeaveOut) {
