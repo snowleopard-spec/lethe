@@ -185,7 +185,7 @@ test('Redact the rest is not offered when a failure names no mark', async ({ pag
   await expect(page.getByRole('button', { name: 'Redact the rest…' })).toHaveCount(0);
 });
 
-test('Save anyway… is always offered on a failed result: accept after confirming, then one Download', async ({ page }) => {
+test('Accept redaction is always offered on a failed result: one click, then one Download; the preview stays redacted', async ({ page }) => {
   await open(page, '24-vector-signature.pdf');
   await page.waitForSelector('.page canvas.render');
   await page.getByRole('button', { name: 'Box' }).click();
@@ -198,32 +198,29 @@ test('Save anyway… is always offered on a failed result: accept after confirmi
   await page.mouse.up();
   await redact(page);
   await expect(page.locator('.panel-head h2')).toHaveText(/Not saved/i);
+  // The failed result shows the redacted view (marks black, as in the output).
+  await expect(page.locator('.page')).toHaveClass(/\bdone\b/);
+  await expect(page.locator('.page .mk-area').first()).toHaveCSS('fill', 'rgb(0, 0, 0)');
   let downloads = 0;
   page.on('download', () => { downloads++; });
+  const accept = page.getByRole('button', { name: 'Accept redaction' });
   // Coral outline (owner, 2026-12-19): the accent, not the plain hairline border.
-  await expect(page.getByRole('button', { name: 'Save anyway…' })).toHaveCSS('border-top-color', 'rgb(255, 92, 77)');
-  await page.getByRole('button', { name: 'Save anyway…' }).click();
-  const confirm = page.getByRole('alertdialog', { name: 'Save without passing every check' });
-  await expect(confirm).toContainText('did not pass every check');
-  await expect(confirm).toContainText('Check B');
-  await expect(confirm).toContainText('page 1');
-  // Cancel saves nothing and keeps the failed result.
-  await page.getByRole('button', { name: 'Cancel' }).click();
-  await expect(confirm).toHaveCount(0);
-  await page.getByRole('button', { name: 'Save anyway…' }).click();
-  // Accepting saves nothing yet: it turns the result into one with a normal Download.
-  await page.getByRole('button', { name: 'Accept this file' }).click();
-  await expect(confirm).toHaveCount(0);
+  await expect(accept).toHaveCSS('border-top-color', 'rgb(255, 92, 77)');
+  await expect(page.getByRole('button', { name: 'Download' })).toHaveCount(0);
+  await accept.click();
+  // Accepting saves nothing yet: the result gets the normal Download; no confirmation step.
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
   await expect(page.locator('.panel-head h2')).toHaveText(/Accepted · not verified/i);
   await expect(page.locator('.notice.warn')).toContainText('without passing every check');
-  await expect(page.getByRole('button', { name: /Save anyway/ })).toHaveCount(0); // no loop back
+  await expect(page.locator('.notice.warn')).toContainText('Check B');
+  await expect(accept).toHaveCount(0); // no loop back
+  await expect(page.locator('.page')).toHaveClass(/\bdone\b/);
   await page.waitForTimeout(300);
   expect(downloads).toBe(0);
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download' }).click()]);
   expect(download.suggestedFilename()).toBe('24-vector-signature_redacted.pdf');
   expect(fs.statSync((await download.path())!).size).toBeGreaterThan(0);
   expect(downloads).toBe(1);
-  await expect(page.getByRole('button', { name: 'Download' })).toBeVisible();
 });
 
 test('encrypted PDF: password prompt, then redaction to an unencrypted copy', async ({ page }) => {

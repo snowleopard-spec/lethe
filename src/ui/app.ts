@@ -101,12 +101,10 @@ export class App {
   private confirmLeaveOut = false;
   /** Marks the user chose to leave unredacted for the current result (labels, shown in it). */
   private leftOut: string[] = [];
-  /** "Save anyway…" on a failed result that is not overridable: the confirmation is showing. */
-  private confirmAnyway = false;
   /**
-   * The user accepted the current failed result after that confirmation: it then offers the
-   * normal Download, once, like a pass (owner, 2026-12-19: confirming saved at once and left a
-   * "Save again anyway…" button, so the file looked unsaved and got saved up to six times).
+   * The user clicked "Accept redaction" on the current failed result: it then offers the normal
+   * Download, like a pass (owner, 2026-12-19: one click, no separate confirmation; the failure
+   * list above it already says what was found).
    */
   private accepted = false;
   private workers: Workers | null = null;
@@ -264,7 +262,6 @@ export class App {
     this.steps.clear();
     this.confirmLeaveOut = false;
     this.leftOut = [];
-    this.confirmAnyway = false;
     this.accepted = false;
     this.page = 0;
     this.zoom = 1;
@@ -723,22 +720,19 @@ export class App {
   }
 
   /**
-   * Save the output. After a pass; or with `anyway` after a failed result: at once when its
-   * only failures are E2 pixel changes outside the marks (`gate.overridable`), otherwise only
-   * after the user confirmed "Save anyway…", which lists what may remain (owner, 2026-12-19:
-   * the user must always be able to override and save).
+   * Save the output. After a pass; or with `anyway` after a failed result the user accepted
+   * ("Accept redaction"; owner, 2026-12-19: the user must always be able to override and save).
    */
   private download(anyway = false): void {
     const r = this.result;
     if (!r || !r.output.length) return;
     const ok = this.phase === 'passed' && r.gate.passed;
     const failed = anyway && this.phase === 'failed' && !r.gate.passed;
-    const confirmed = failed && r.gate.overridable !== true && this.accepted;
-    const override = failed && (r.gate.overridable === true || confirmed);
+    const override = failed && this.accepted;
     if (!ok && !override) return;
     log('download', {
       bytes: r.output.length, max: this.maximum, anyway: override,
-      ...(confirmed ? { confirmed: true, failed: r.gate.checks.filter((c) => !c.passed).map((c) => c.id).join('') } : {}),
+      ...(override ? { confirmed: true, failed: r.gate.checks.filter((c) => !c.passed).map((c) => c.id).join('') } : {}),
     });
     // Blob copies its parts: no extra copy of the output first.
     const url = URL.createObjectURL(new Blob([r.output as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }));
@@ -798,7 +792,6 @@ export class App {
     log('back-to-editing', { marks: this.marks.length, why });
     this.confirmLeaveOut = false;
     this.leftOut = [];
-    this.confirmAnyway = false;
     this.accepted = false;
     this.phase = 'editing';
     this.result = null;
@@ -952,7 +945,9 @@ export class App {
     clear(this.overlay);
     if (!this.doc) return;
     this.pageEl.classList.toggle('applying', this.phase === 'applying');
-    this.pageEl.classList.toggle('done', this.phase === 'passed');
+    // A result shows its marks redacted (black), as they are in its output; a failed one too,
+    // so the user sees what they would accept (owner, 2026-12-19). No output: marks stay coral.
+    this.pageEl.classList.toggle('done', (this.phase === 'passed' || this.phase === 'failed') && !!this.result?.output.length);
     const pts = (q: PdfQuad) => `${q[0]},${q[1]} ${q[2]},${q[3]} ${q[6]},${q[7]} ${q[4]},${q[5]}`;
     const k = this.cssScale();
     for (const m of this.marks.filter((x) => x.page === this.page)) {
@@ -1112,13 +1107,6 @@ export class App {
       scroll.append(h('div', { class: 'notice warn', role: 'note' }, icon('alert', 14),
         h('span', {}, 'Accepted at your request without passing every check. After downloading, look at these places in the file: ', h('strong', {}, this.failureSummary(r.gate).join('; ')), '.')));
     }
-    if (!passed && this.confirmAnyway) {
-      scroll.append(h('div', { class: 'notice warn confirm-anyway', role: 'alertdialog', 'aria-label': 'Save without passing every check' }, icon('alert', 14),
-        h('span', {},
-          'This file did not pass every check, so something you marked may still be readable or recoverable in it. What failed: ',
-          h('strong', {}, this.failureSummary(r.gate).join('; ')),
-          '. Click a failure below to see where it is. Accept only if you have checked these places; Download then saves it.')));
-    }
     const leavable = passed ? null : this.leavableMarks(r.gate);
     if (leavable && this.confirmLeaveOut) {
       scroll.append(h('div', { class: 'notice warn confirm-leave', role: 'alertdialog', 'aria-label': 'Leave marks unredacted' }, icon('alert', 14),
@@ -1139,7 +1127,7 @@ export class App {
     } else {
       if (r.gate.overridable) {
         scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14),
-          'Everything you marked is verified gone. The only problem is small changes elsewhere on the page, listed below: click one to see it outlined. If they look acceptable, you can save anyway.'));
+          'Everything you marked is verified gone. The only problem is small changes elsewhere on the page, listed below: click one to see it outlined. If they look acceptable, accept the redaction.'));
       }
       for (const c of r.gate.checks.filter((x) => !x.passed)) {
         for (const d of c.details) {
@@ -1164,24 +1152,21 @@ export class App {
     this.panel.append(scroll);
     const foot = h('div', { class: 'panel-foot' });
     if (passed) foot.append(h('button', { type: 'button', class: 'primary light', onclick: () => this.download() }, icon('download', 16), 'Download'));
-    else if (r.gate.overridable) foot.append(h('button', { type: 'button', class: 'secondary anyway', onclick: () => this.download(true) }, icon('download', 16), 'Save anyway'));
     else if (this.accepted) foot.append(h('button', { type: 'button', class: 'primary light', onclick: () => this.download(true) }, icon('download', 16), 'Download'));
-    else if (this.confirmAnyway) {
-      foot.append(h('button', { type: 'button', class: 'secondary anyway', onclick: () => { this.confirmAnyway = false; this.accepted = true; log('accept-anyway', { failed: r.gate.checks.filter((c) => !c.passed).map((c) => c.id).join('') }); this.renderPanel(); } }, 'Accept this file'));
-      foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => { this.confirmAnyway = false; this.renderPanel(); } }, 'Cancel'));
-    } else if (leavable && this.confirmLeaveOut) {
+    else if (leavable && this.confirmLeaveOut) {
       foot.append(h('button', { type: 'button', class: 'primary', onclick: () => this.redactTheRest(leavable) }, `Leave ${leavable.length === 1 ? 'it' : 'them'} unredacted, redact the rest`));
       foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => { this.confirmLeaveOut = false; this.renderPanel(); } }, 'Cancel'));
     } else {
       if (leavable) foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => { this.confirmLeaveOut = true; this.renderPanel(); } }, 'Redact the rest…'));
-      foot.append(h('button', { type: 'button', class: 'secondary anyway', onclick: () => { this.confirmAnyway = true; this.confirmLeaveOut = false; this.renderPanel(); } }, icon('download', 16), 'Save anyway…'));
+      // No output (the pipeline stopped): nothing to accept.
+      if (r.output.length) foot.append(h('button', { type: 'button', class: 'secondary anyway', onclick: () => { this.accepted = true; this.confirmLeaveOut = false; log('accept-anyway', { failed: r.gate.checks.filter((c) => !c.passed).map((c) => c.id).join('') }); this.renderPanel(); } }, 'Accept redaction'));
     }
     foot.append(...this.modeControls());
     foot.append(h('div', { class: 'foot-note' }, passed || this.accepted
       ? 'To redact more, keep marking, or change a mark or the mode: this result is then discarded.'
       : r.gate.overridable
-        ? 'Save anyway keeps these small changes. Or adjust the marks or the mode and Redact & verify again.'
-        : 'Adjust the marks or the mode, then Redact & verify again. Save anyway… keeps this output as it is.'));
+        ? 'Accept redaction keeps these small changes. Or adjust the marks or the mode and Redact & verify again.'
+        : 'Adjust the marks or the mode and Redact & verify again, or accept the redaction as it is.'));
     this.panel.append(foot);
   }
 

@@ -220,7 +220,7 @@ kbd { font: inherit; padding: 1px 5px; border: 1px solid var(--border); border-r
 .primary.light { background: var(--text); color: var(--bg); }
 .secondary { height: 36px; border: 1px solid var(--border); border-radius: 10px; background: transparent; color: var(--text-2); display: flex; align-items: center; justify-content: center; gap: 8px; }
 .secondary:hover { color: var(--text); background: var(--raised); }
-/* Save anyway: a coral outline, as it saves past a failed check (owner, 2026-12-19). */
+/* Accept redaction: a coral outline, as it accepts a failed check (owner, 2026-12-19). */
 .secondary.anyway { border-color: var(--accent); color: var(--text); }
 .secondary.anyway:hover { background: var(--mark-tint); }
 .foot-note { font-size: 12px; color: var(--muted); text-align: center; }

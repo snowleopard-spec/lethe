@@ -37,7 +37,7 @@ export type GateDetail = {
   message: string;
   /** Page-space region to outline in the UI when the failure is clicked. */
   region?: PdfRect;
-  /** Set on check E pixel changes (E2 regions): the only failures "Save anyway" accepts. */
+  /** Set on check E pixel changes (E2 regions): the only failures the report calls small changes outside the marks. */
   part?: 'E2';
 };
 
