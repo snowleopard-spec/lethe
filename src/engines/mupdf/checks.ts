@@ -138,6 +138,8 @@ export function isSimplePath(subs: Seg[][]): boolean {
 }
 
 export const B3_MESSAGE = (page: number) => `A drawing on page ${page + 1} extends beyond your box. Enlarge the box to cover it, or use Maximum mode.`;
+/** B3 under a text mark: there is no box to enlarge (owner's log, 2026-12-19). */
+export const B3_TEXT_MESSAGE = (page: number) => `A curved shape behind your marked text on page ${page + 1} was left in the file. It may be a background, or text saved as outlines. Draw a box over it to remove it, or use Maximum mode.`;
 
 /** B3: remaining line art under a mark must be simple shapes. */
 export function checkB3(doc: mupdf.PDFDocument, regions: MarkRegion[]): GateDetail[] {
@@ -155,7 +157,7 @@ export function checkB3(doc: mupdf.PDFDocument, regions: MarkRegion[]): GateDeta
         const key = reg.markId;
         if (seen.has(key)) continue;
         seen.add(key);
-        out.push({ page, markId: reg.markId, engine: 'mupdf', region: { x0: b[0], y0: b[1], x1: b[2], y1: b[3] }, message: B3_MESSAGE(page) });
+        out.push({ page, markId: reg.markId, engine: 'mupdf', region: { x0: b[0], y0: b[1], x1: b[2], y1: b[3] }, message: reg.kind === 'text' ? B3_TEXT_MESSAGE(page) : B3_MESSAGE(page) });
       }
     };
     const dev = new mupdf.Device({

@@ -185,6 +185,40 @@ test('Redact the rest is not offered when a failure names no mark', async ({ pag
   await expect(page.getByRole('button', { name: 'Redact the rest…' })).toHaveCount(0);
 });
 
+test('Save anyway… is always offered on a failed result, only saves after confirming, and says so', async ({ page }) => {
+  await open(page, '24-vector-signature.pdf');
+  await page.waitForSelector('.page canvas.render');
+  await page.getByRole('button', { name: 'Box' }).click();
+  const b = (await page.locator('.page').boundingBox())!;
+  const k = b.width / 612;
+  // A box cutting through the signature drawing: B3 fails, nothing else is offered (owner, 2026-12-19).
+  await page.mouse.move(b.x + 80 * k, b.y + (792 - 505) * k);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 140 * k, b.y + (792 - 475) * k, { steps: 4 });
+  await page.mouse.up();
+  await redact(page);
+  await expect(page.locator('.panel-head h2')).toHaveText(/Not saved/i);
+  let downloads = 0;
+  page.on('download', () => { downloads++; });
+  await page.getByRole('button', { name: 'Save anyway…' }).click();
+  const confirm = page.getByRole('alertdialog', { name: 'Save without passing every check' });
+  await expect(confirm).toContainText('did not pass every check');
+  await expect(confirm).toContainText('Check B');
+  await expect(confirm).toContainText('page 1');
+  // Cancel saves nothing and keeps the failed result.
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(confirm).toHaveCount(0);
+  await page.waitForTimeout(300);
+  expect(downloads).toBe(0);
+  await page.getByRole('button', { name: 'Save anyway…' }).click();
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save anyway', exact: true }).click()]);
+  expect(download.suggestedFilename()).toBe('24-vector-signature_redacted.pdf');
+  expect(fs.statSync((await download.path())!).size).toBeGreaterThan(0);
+  await expect(page.locator('.panel-head h2')).toHaveText(/Saved · not verified/i);
+  await expect(page.locator('.notice.warn')).toContainText('without passing every check');
+  await expect(page.getByRole('button', { name: 'Download' })).toHaveCount(0);
+});
+
 test('encrypted PDF: password prompt, then redaction to an unencrypted copy', async ({ page }) => {
   await open(page, '26-encrypted.pdf');
   await page.getByLabel('Password').fill('wrong');

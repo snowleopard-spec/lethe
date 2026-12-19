@@ -11,7 +11,7 @@ import type { PdfiumEngine } from '../engines/pdfium';
 import { openDocument, redactAndVerify } from '../pipeline/run';
 import type { StepId } from '../gate/gate';
 import { ENGINE_NAMES } from '../gate/gate';
-import type { Char, EngineId, GateResult, Mark, PageInfo, PdfQuad, PdfRect } from '../model/types';
+import type { Char, EngineId, GateDetail, GateResult, Mark, PageInfo, PdfQuad, PdfRect } from '../model/types';
 import type { OpenInfo } from '../engines/mupdf/flatten';
 import { pageQuadToUser, screenRectToUser } from '../model/coords';
 import { quadBBox, quadsIntersect, rectToQuad, transformQuad, normRect } from '../model/geometry';
@@ -101,6 +101,10 @@ export class App {
   private confirmLeaveOut = false;
   /** Marks the user chose to leave unredacted for the current result (labels, shown in it). */
   private leftOut: string[] = [];
+  /** "Save anyway…" on a failed result that is not overridable: the confirmation is showing. */
+  private confirmAnyway = false;
+  /** The current failed result was saved after that confirmation (owner, 2026-12-19). */
+  private savedAnyway = false;
   private workers: Workers | null = null;
   private doc: Doc | null = null;
   private pendingFile: { name: string; bytes: Uint8Array } | null = null;
@@ -256,6 +260,8 @@ export class App {
     this.steps.clear();
     this.confirmLeaveOut = false;
     this.leftOut = [];
+    this.confirmAnyway = false;
+    this.savedAnyway = false;
     this.page = 0;
     this.zoom = 1;
     this.maximum = false; // not persisted (§4.4)
@@ -713,17 +719,24 @@ export class App {
   }
 
   /**
-   * Save the output. Only after a pass, or with `anyway` after a result whose only failures
-   * are E2 pixel changes outside the marks (`gate.overridable`): never when anything marked
-   * may remain.
+   * Save the output. After a pass; or with `anyway` after a failed result: at once when its
+   * only failures are E2 pixel changes outside the marks (`gate.overridable`), otherwise only
+   * after the user confirmed "Save anyway…", which lists what may remain (owner, 2026-12-19:
+   * the user must always be able to override and save).
    */
   private download(anyway = false): void {
     const r = this.result;
     if (!r || !r.output.length) return;
     const ok = this.phase === 'passed' && r.gate.passed;
-    const override = anyway && this.phase === 'failed' && !r.gate.passed && r.gate.overridable === true;
+    const failed = anyway && this.phase === 'failed' && !r.gate.passed;
+    const confirmed = failed && r.gate.overridable !== true && this.confirmAnyway;
+    const override = failed && (r.gate.overridable === true || confirmed);
     if (!ok && !override) return;
-    log('download', { bytes: r.output.length, max: this.maximum, anyway: override });
+    log('download', {
+      bytes: r.output.length, max: this.maximum, anyway: override,
+      ...(confirmed ? { confirmed: true, failed: r.gate.checks.filter((c) => !c.passed).map((c) => c.id).join('') } : {}),
+    });
+    if (confirmed) { this.confirmAnyway = false; this.savedAnyway = true; this.renderPanel(); }
     // Blob copies its parts: no extra copy of the output first.
     const url = URL.createObjectURL(new Blob([r.output as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }));
     const a = h('a', { href: url, download: r.name });
@@ -782,6 +795,8 @@ export class App {
     log('back-to-editing', { marks: this.marks.length, why });
     this.confirmLeaveOut = false;
     this.leftOut = [];
+    this.confirmAnyway = false;
+    this.savedAnyway = false;
     this.phase = 'editing';
     this.result = null;
     this.save = null;
@@ -1065,11 +1080,23 @@ export class App {
     void this.apply();
   }
 
+  /** Plain-language list of what a failed result may still hold: one line per check, page and mark. */
+  private failureSummary(gate: GateResult): string[] {
+    const out = new Set<string>();
+    for (const c of gate.checks.filter((x) => !x.passed)) {
+      for (const d of c.details.length ? c.details : [{} as GateDetail]) {
+        const mark = d.markId ? this.marks.find((m) => m.id === d.markId) : undefined;
+        out.add([`Check ${c.id} (${c.name})`, d.page !== undefined ? `page ${d.page + 1}` : '', mark ? `mark “${this.markLabel(mark)}”` : ''].filter(Boolean).join(', '));
+      }
+    }
+    return [...out];
+  }
+
   private renderReport(): void {
     const r = this.result!;
     const passed = this.phase === 'passed';
     this.panel.append(h('div', { class: 'panel-head' },
-      h('h2', { class: passed ? 'ok' : 'bad' }, passed ? icon('check', 15) : icon('x', 15), passed ? 'Verified' : 'Not saved'),
+      h('h2', { class: passed ? 'ok' : 'bad' }, passed ? icon('check', 15) : icon('x', 15), passed ? 'Verified' : this.savedAnyway ? 'Saved · not verified' : 'Not saved'),
     ));
     const scroll = h('div', { class: 'panel-scroll' });
     const saved = this.saveNotice();
@@ -1077,6 +1104,17 @@ export class App {
     if (this.leftOut.length) {
       scroll.append(h('div', { class: 'notice warn', role: 'note' }, icon('alert', 14),
         h('span', {}, 'Left unredacted at your request; still readable in this file: ', h('strong', {}, this.leftOut.join('; ')), '.')));
+    }
+    if (!passed && this.savedAnyway) {
+      scroll.append(h('div', { class: 'notice warn', role: 'note' }, icon('alert', 14),
+        h('span', {}, 'Saved at your request without passing every check. Look at these places in the saved file: ', h('strong', {}, this.failureSummary(r.gate).join('; ')), '.')));
+    }
+    if (!passed && this.confirmAnyway) {
+      scroll.append(h('div', { class: 'notice warn confirm-anyway', role: 'alertdialog', 'aria-label': 'Save without passing every check' }, icon('alert', 14),
+        h('span', {},
+          'This file did not pass every check, so something you marked may still be readable or recoverable in it. What failed: ',
+          h('strong', {}, this.failureSummary(r.gate).join('; ')),
+          '. Click a failure below to see where it is. Save only if you have checked these places.')));
     }
     const leavable = passed ? null : this.leavableMarks(r.gate);
     if (leavable && this.confirmLeaveOut) {
@@ -1124,17 +1162,22 @@ export class App {
     const foot = h('div', { class: 'panel-foot' });
     if (passed) foot.append(h('button', { type: 'button', class: 'primary light', onclick: () => this.download() }, icon('download', 16), 'Download'));
     else if (r.gate.overridable) foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => this.download(true) }, icon('download', 16), 'Save anyway'));
-    else if (leavable && !this.confirmLeaveOut) foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => { this.confirmLeaveOut = true; this.renderPanel(); } }, 'Redact the rest…'));
-    else if (leavable) {
+    else if (this.confirmAnyway) {
+      foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => this.download(true) }, icon('download', 16), 'Save anyway'));
+      foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => { this.confirmAnyway = false; this.renderPanel(); } }, 'Cancel'));
+    } else if (leavable && this.confirmLeaveOut) {
       foot.append(h('button', { type: 'button', class: 'primary', onclick: () => this.redactTheRest(leavable) }, `Leave ${leavable.length === 1 ? 'it' : 'them'} unredacted, redact the rest`));
       foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => { this.confirmLeaveOut = false; this.renderPanel(); } }, 'Cancel'));
+    } else {
+      if (leavable) foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => { this.confirmLeaveOut = true; this.renderPanel(); } }, 'Redact the rest…'));
+      foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => { this.confirmAnyway = true; this.confirmLeaveOut = false; this.renderPanel(); } }, icon('download', 16), this.savedAnyway ? 'Save again anyway…' : 'Save anyway…'));
     }
     foot.append(...this.modeControls());
     foot.append(h('div', { class: 'foot-note' }, passed
       ? 'To redact more, keep marking, or change a mark or the mode: this result is then discarded.'
       : r.gate.overridable
         ? 'Save anyway keeps these small changes. Or adjust the marks or the mode and Redact & verify again.'
-        : 'Adjust the marks or the mode, then Redact & verify again.'));
+        : 'Adjust the marks or the mode, then Redact & verify again. Save anyway… keeps this output as it is.'));
     this.panel.append(foot);
   }
 

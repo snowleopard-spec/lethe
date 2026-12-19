@@ -79,6 +79,10 @@ for (const [id, ev] of sessions) {
     for (const d of details.slice(0, 20)) console.log(`    ${d.check} p${(d.page ?? -1) + 1} ${d.engine ?? ''} ${d.region ? `[${d.region.join(', ')}]` : ''} ${d.message ?? `(+${d.more} more)`}`);
   }
   const dl = ev.filter((x) => x.ev === 'download');
-  if (dl.length) console.log(`  downloads: ${dl.length}`);
+  if (dl.length) {
+    const anyway = dl.filter((x) => x.anyway);
+    const confirmed = dl.filter((x) => x.confirmed);
+    console.log(`  downloads: ${dl.length}${anyway.length ? ` (${anyway.length} save anyway${confirmed.length ? `, ${confirmed.length} past failed checks ${confirmed.map((x) => x.failed).join(', ')}` : ''})` : ''}`);
+  }
   console.log();
 }
