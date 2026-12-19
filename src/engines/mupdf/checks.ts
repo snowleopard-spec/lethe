@@ -33,7 +33,10 @@ function unitQuad(ctm: Matrix): PdfQuad {
 
 /** Under each mark, every covered image pixel (1 px inset) must be one colour, tolerance 4/255. */
 function uniformUnder(pm: mupdf.Pixmap, ctm: Matrix, q: PdfQuad): { ok: boolean; pixels: number } {
-  const w = pm.getWidth(), h = pm.getHeight(), n = pm.getNumberOfComponents() + pm.getAlpha();
+  // getNumberOfComponents() is MuPDF's n, which already counts the alpha channel: a mask is one
+  // channel (alpha only). Adding getAlpha() again read masks with the wrong stride, testing the
+  // wrong pixels and none past the middle row (found 2026-12-19).
+  const w = pm.getWidth(), h = pm.getHeight(), n = pm.getNumberOfComponents(), stride = pm.getStride();
   const px = pm.getPixels();
   let inv: Matrix;
   try { inv = invert(ctm); } catch { return { ok: true, pixels: 0 }; }
@@ -52,7 +55,7 @@ function uniformUnder(pm: mupdf.Pixmap, ctm: Matrix, q: PdfQuad): { ok: boolean;
     for (let u = x0; u <= x1; u++) {
       if (!(inside(u - 1, v - 1) && inside(u + 2, v - 1) && inside(u - 1, v + 2) && inside(u + 2, v + 2))) continue;
       count++;
-      const o = (v * w + u) * n;
+      const o = v * stride + u * n;
       for (let c = 0; c < n; c++) { const val = px[o + c]; if (val < lo[c]) lo[c] = val; if (val > hi[c]) hi[c] = val; }
     }
   }

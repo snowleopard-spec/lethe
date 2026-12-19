@@ -158,7 +158,7 @@ export function charsToWords(chars: Char[]): Word[] {
 export function renderPage(doc: mupdf.PDFDocument, i: number, scale: number): Raster {
   const page = doc.loadPage(i);
   const pm = page.toPixmap([scale, 0, 0, scale, 0, 0], mupdf.ColorSpace.DeviceRGB, false, false);
-  const r: Raster = { width: pm.getWidth(), height: pm.getHeight(), n: pm.getNumberOfComponents() + pm.getAlpha(), data: pm.getPixels().slice(), scale };
+  const r: Raster = { width: pm.getWidth(), height: pm.getHeight(), n: pm.getNumberOfComponents() /* MuPDF's n: includes alpha */, data: pm.getPixels().slice(), scale };
   pm.destroy?.();
   page.destroy?.();
   return r;

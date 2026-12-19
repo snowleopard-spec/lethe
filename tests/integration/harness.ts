@@ -20,9 +20,9 @@ export type MarkSpec =
   | { area: PdfRect; page?: number; space?: 'page' | 'user' }
   | { line: number; page?: number; as: 'text' | 'area' };
 
-export async function openSession(file: string, password?: string) {
+export async function openSession(file: string | Uint8Array, password?: string) {
   const engines = await nodeEngines();
-  const original = fixture(file);
+  const original = typeof file === 'string' ? fixture(file) : file;
   const r = await openDocument(engines, original, password);
   if (!r.ok) throw new Error('could not open ' + file);
   const infos: PageInfo[] = await engines.mupdf.pageInfos('working');
