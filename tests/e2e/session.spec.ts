@@ -200,6 +200,8 @@ test('Save anyway… is always offered on a failed result, only saves after conf
   await expect(page.locator('.panel-head h2')).toHaveText(/Not saved/i);
   let downloads = 0;
   page.on('download', () => { downloads++; });
+  // Coral outline (owner, 2026-12-19): the accent, not the plain hairline border.
+  await expect(page.getByRole('button', { name: 'Save anyway…' })).toHaveCSS('border-top-color', 'rgb(255, 92, 77)');
   await page.getByRole('button', { name: 'Save anyway…' }).click();
   const confirm = page.getByRole('alertdialog', { name: 'Save without passing every check' });
   await expect(confirm).toContainText('did not pass every check');

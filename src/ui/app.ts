@@ -1161,16 +1161,16 @@ export class App {
     this.panel.append(scroll);
     const foot = h('div', { class: 'panel-foot' });
     if (passed) foot.append(h('button', { type: 'button', class: 'primary light', onclick: () => this.download() }, icon('download', 16), 'Download'));
-    else if (r.gate.overridable) foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => this.download(true) }, icon('download', 16), 'Save anyway'));
+    else if (r.gate.overridable) foot.append(h('button', { type: 'button', class: 'secondary anyway', onclick: () => this.download(true) }, icon('download', 16), 'Save anyway'));
     else if (this.confirmAnyway) {
-      foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => this.download(true) }, icon('download', 16), 'Save anyway'));
+      foot.append(h('button', { type: 'button', class: 'secondary anyway', onclick: () => this.download(true) }, icon('download', 16), 'Save anyway'));
       foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => { this.confirmAnyway = false; this.renderPanel(); } }, 'Cancel'));
     } else if (leavable && this.confirmLeaveOut) {
       foot.append(h('button', { type: 'button', class: 'primary', onclick: () => this.redactTheRest(leavable) }, `Leave ${leavable.length === 1 ? 'it' : 'them'} unredacted, redact the rest`));
       foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => { this.confirmLeaveOut = false; this.renderPanel(); } }, 'Cancel'));
     } else {
       if (leavable) foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => { this.confirmLeaveOut = true; this.renderPanel(); } }, 'Redact the rest…'));
-      foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => { this.confirmAnyway = true; this.confirmLeaveOut = false; this.renderPanel(); } }, icon('download', 16), this.savedAnyway ? 'Save again anyway…' : 'Save anyway…'));
+      foot.append(h('button', { type: 'button', class: 'secondary anyway', onclick: () => { this.confirmAnyway = true; this.confirmLeaveOut = false; this.renderPanel(); } }, icon('download', 16), this.savedAnyway ? 'Save again anyway…' : 'Save anyway…'));
     }
     foot.append(...this.modeControls());
     foot.append(h('div', { class: 'foot-note' }, passed
