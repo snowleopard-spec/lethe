@@ -4,7 +4,7 @@
 #   bash /Users/Shared/Lethe-install.sh
 #
 # Copies /Users/Shared/Lethe.app to ~/Applications/Lethe.app.new, checks the copy
-# (signature, one executable, no nested code, exactly four permissions), asks before
+# (signature, one executable, no nested code, exactly the five permissions), asks before
 # swapping it in, then opens it. Nothing is replaced unless every check passes.
 # Never run it with sudo.
 #
@@ -15,7 +15,10 @@ SRC="${LETHE_SOURCE:-/Users/Shared/Lethe.app}"
 DIR="${LETHE_INSTALL_DIR:-$HOME/Applications}"
 NEW="$DIR/Lethe.app.new"
 APP="$DIR/Lethe.app"
-EXPECTED="com.apple.security.app-sandbox com.apple.security.files.downloads.read-write com.apple.security.files.user-selected.read-only com.apple.security.network.client"
+EXPECTED="com.apple.security.app-sandbox com.apple.security.files.downloads.read-write com.apple.security.files.user-selected.read-only com.apple.security.network.client com.apple.security.temporary-exception.files.absolute-path.read-write"
+# The one folder outside Downloads the app may write: the shared log folder (Save log, 2026-12-21).
+PATHS_KEY="com.apple.security.temporary-exception.files.absolute-path.read-write"
+LOG_DIR="/Users/Shared/Lethe-logs/"
 
 fail() { echo; echo "STOP: $*" >&2; echo "Nothing was installed. Your current Lethe (if any) is unchanged." >&2; rm -rf "$NEW"; exit 1; }
 ok() { echo "  ok    $*"; }
@@ -44,15 +47,19 @@ ok "no nested apps, helpers or libraries"
 
 ENT=$(mktemp)
 codesign -d --entitlements - --xml "$NEW" >"$ENT" 2>/dev/null || fail "can't read the app's permissions."
-# PlistBuddy prints "    key = true" for each permission.
-GOT=$(/usr/libexec/PlistBuddy -c Print "$ENT" | awk -F' = ' '/ = /{gsub(/^ +/,"",$1); print $1}' | sort | tr '\n' ' ' | sed 's/ $//')
-NOT_TRUE=$(/usr/libexec/PlistBuddy -c Print "$ENT" | awk -F' = ' '/ = / && $2 != "true"' )
+# PlistBuddy prints "    key = true" for each permission (4-space indent: top-level keys only),
+# and "    key = Array {" with one indented line per item for the folder exception.
+GOT=$(/usr/libexec/PlistBuddy -c Print "$ENT" | awk -F' = ' '/^    [^ ].* = /{gsub(/^ +/,"",$1); print $1}' | sort | tr '\n' ' ' | sed 's/ $//')
+NOT_TRUE=$(/usr/libexec/PlistBuddy -c Print "$ENT" | awk -F' = ' -v k="$PATHS_KEY" '/^    [^ ].* = /{key=$1; gsub(/^ +/,"",key); if (key != k && $2 != "true") print}')
+FOLDER0=$(/usr/libexec/PlistBuddy -c "Print :$PATHS_KEY:0" "$ENT" 2>/dev/null || true)
+FOLDER1=$(/usr/libexec/PlistBuddy -c "Print :$PATHS_KEY:1" "$ENT" 2>/dev/null || true)
 rm -f "$ENT"
 [ -z "$NOT_TRUE" ] || fail "a permission has an unexpected value: $NOT_TRUE"
-[ "$GOT" = "$EXPECTED" ] || fail "the permissions are not the expected four.
+[ "$GOT" = "$EXPECTED" ] || fail "the permissions are not the expected five.
   expected: $EXPECTED
   got:      $GOT"
-ok "exactly the four permissions (sandbox, network client, read picked files, Downloads)"
+[ "$FOLDER0" = "$LOG_DIR" ] && [ -z "$FOLDER1" ] || fail "the folder permission is not exactly $LOG_DIR (got: $FOLDER0 $FOLDER1)"
+ok "exactly the five permissions (sandbox, network client, read picked files, Downloads, write $LOG_DIR)"
 
 if xattr -p com.apple.quarantine "$NEW" >/dev/null 2>&1; then
   echo "  note  the copy is marked as downloaded; macOS may ask once before opening it."
