@@ -335,6 +335,7 @@ test('the build contains no service worker and the CSP meta tag', async () => {
 
 test('SPEC_B B4.2/B4.3: help shows the version with its git commit; no default context menu', async ({ page }) => {
   await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Open a PDF (⌘O)' })).toHaveCSS('color', 'rgb(255, 92, 77)');
   await page.getByRole('button', { name: 'Help' }).click();
   await expect(page.locator('.help .version')).toHaveText(/^Version \d+\.\d+\.\d+\+[0-9a-f]{7,}(\.dirty)?$/);
   // The help is the Terminal commands (owner, 2026-12-21).

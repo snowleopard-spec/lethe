@@ -85,6 +85,8 @@ button { cursor: pointer; }
   transition: background var(--t) var(--ease), color var(--t) var(--ease);
 }
 .icon-btn:hover { background: var(--raised); color: var(--text); }
+/* Open a PDF: the theme's coral (owner, 2026-12-21). */
+.icon-btn.open-btn, .icon-btn.open-btn:hover { color: var(--accent); }
 svg.icon { flex: none; }
 
 /* ---------- Body ---------- */

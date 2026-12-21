@@ -181,7 +181,7 @@ export class App {
         this.readout,
         canSaveLog() ? h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Save log', title: 'Save log to /Users/Shared/Lethe-logs', onclick: () => void this.saveLogNow() }, icon('log', 16)) : null,
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Help', title: 'Help: Terminal commands', onclick: () => { this.showHelp = true; this.renderHelp(); } }, icon('help', 16)),
-        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Open a PDF (⌘O)', title: 'Open a PDF (⌘O)', onclick: () => this.fileInput.click() }, icon('open', 16)),
+        h('button', { type: 'button', class: 'icon-btn open-btn', 'aria-label': 'Open a PDF (⌘O)', title: 'Open a PDF (⌘O)', onclick: () => this.fileInput.click() }, icon('open', 16)),
       ),
     );
     this.pageEl.append(this.renderCanvas, this.overlay);
