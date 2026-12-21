@@ -1,6 +1,6 @@
 [package]
 name = "lethe"
-version = "1.0.0"
+version = "1.1.0"
 description = "Local-only PDF redaction with a verification gate"
 edition = "2021"
 publish = false
