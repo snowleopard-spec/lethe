@@ -180,7 +180,7 @@ export class App {
         h('label', { class: 'search' }, icon('search', 14), this.searchInput),
         this.readout,
         canSaveLog() ? h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Save log', title: 'Save log to /Users/Shared/Lethe-logs', onclick: () => void this.saveLogNow() }, icon('log', 16)) : null,
-        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Help and known limits', title: 'Help and known limits', onclick: () => { this.showHelp = true; this.renderHelp(); } }, icon('help', 16)),
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Help', title: 'Help: Terminal commands', onclick: () => { this.showHelp = true; this.renderHelp(); } }, icon('help', 16)),
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Open a PDF (⌘O)', title: 'Open a PDF (⌘O)', onclick: () => this.fileInput.click() }, icon('open', 16)),
       ),
     );
@@ -1226,16 +1226,27 @@ export class App {
     this.helpEl.hidden = !this.showHelp;
     if (!this.showHelp) return;
     const close = h('button', { type: 'button', class: 'secondary', onclick: () => { this.showHelp = false; this.renderHelp(); } }, 'Close');
-    this.helpEl.append(h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Help and known limits' },
-      h('h2', {}, 'How Lethe works'),
-      h('p', {}, 'Marked text, image pixels and drawings are deleted from the file, not covered. Before you can download, the app proves it: three independent PDF engines search for the marked text, the pixels under each mark are checked, the file structure is checked for leftovers, and the rest of the document is checked for unintended changes. Nothing leaves this laptop.'),
-      h('h2', {}, 'Known limits'),
-      h('ul', {},
-        h('li', {}, 'Box size and position are visible. A black box shows roughly how long the removed text was and where it sat.'),
-        h('li', {}, 'Only marked content is removed. Anything visible that you did not mark stays, in both modes.'),
-        h('li', {}, 'Simple shapes under a mark (straight lines and rectangles, such as table borders) stay in the file in normal mode. They carry no content. Complex drawings are removed or block the download.'),
-        h('li', {}, 'A font shared between removed and kept text stays in the file and can still contain letter shapes for characters that no longer appear. This reveals at most which letters the document used, not the words. Maximum mode removes it.'),
-        h('li', {}, 'Maximum mode loses selectable text and accessibility, and makes larger files.'),
+    // Terminal commands for the main account (owner, 2026-12-21: the help is just these).
+    const cmd = (label: string, text: string) => {
+      const code = h('code', {}, text);
+      const copy = h('button', { type: 'button', class: 'icon-btn copy', 'aria-label': `Copy: ${label}`, title: 'Copy' }, icon('copy', 14));
+      copy.addEventListener('click', () => {
+        const done = () => { copy.replaceChildren(icon('check', 14)); window.setTimeout(() => copy.replaceChildren(icon('copy', 14)), 1500); };
+        const select = () => { const r = document.createRange(); r.selectNodeContents(code); const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(r); };
+        if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, select);
+        else select();
+      });
+      return h('li', { class: 'cmd' }, h('span', { class: 'cmd-label' }, label), h('div', { class: 'cmd-row' }, code, copy));
+    };
+    this.helpEl.append(h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Help' },
+      h('h2', {}, 'Terminal commands'),
+      h('ul', { class: 'cmds' },
+        cmd('Quit Lethe', `osascript -e 'quit app "Lethe"'`),
+        cmd('Install or update (quit Lethe first)', 'bash /Users/Shared/Lethe-install.sh'),
+        cmd('Send the log, if Save log fails (quit Lethe first)', 'bash /Users/Shared/Lethe-send-logs.sh --clear'),
+        cmd('Open the saved logs', 'open /Users/Shared/Lethe-logs'),
+        cmd('Show the installed build', 'codesign -dvvv ~/Applications/Lethe.app 2>&1 | grep CDHash'),
+        cmd('Uninstall (deletes the app and its logs)', 'rm -rf ~/Applications/Lethe.app ~/Library/Containers/com.lethe.app /Users/Shared/Lethe-logs'),
       ),
       h('p', { class: 'version' }, `Version ${__LETHE_VERSION__}`),
       close,
