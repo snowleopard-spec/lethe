@@ -28,7 +28,7 @@ export function log(event: string, fields: Fields = {}): void {
   const line: Fields = { t: new Date().toISOString(), s: session, ev: event };
   for (const [k, v] of Object.entries(fields)) line[k] = typeof v === 'string' ? scrub(v) : v;
   queue.push(JSON.stringify(line));
-  if (timer === undefined) timer = window.setTimeout(flush, 500);
+  if (timer === undefined) timer = window.setTimeout(() => { void flush(); }, 500);
 }
 
 /** Time an async step: logs `<event>` with `ms`, and `ok: false` plus a scrubbed error if it throws. */
@@ -44,13 +44,33 @@ export async function timed<T>(event: string, fields: Fields, fn: () => Promise<
   }
 }
 
-function flush(): void {
+function flush(): Promise<void> {
+  window.clearTimeout(timer);
   timer = undefined;
   const inv = invoker();
   const lines = queue.splice(0, queue.length);
-  if (!inv || !lines.length) return;
-  inv('log_append', { lines }).catch(() => { /* logging must never break the app */ });
+  if (!inv || !lines.length) return Promise.resolve();
+  return inv('log_append', { lines }).then(() => undefined, () => { /* logging must never break the app */ });
 }
+
+/** Lethe.app only: the Save log button exists. */
+export const canSaveLog = (): boolean => invoker() !== null;
+
+/**
+ * Save the log to /Users/Shared/Lethe-logs (Lethe.app's `log_export`; it also runs when the
+ * app quits). Resolves to the saved file's name, or null when there was nothing new.
+ */
+export async function saveLog(): Promise<string | null> {
+  const inv = invoker();
+  if (!inv) throw new Error('not in Lethe.app');
+  log('log-save');
+  await flush();
+  return (await inv('log_export', {})) as string | null;
+}
+
+// Write pending lines before the app quits (the quit handler then saves the log).
+window.addEventListener('pagehide', () => { void flush(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') void flush(); });
 
 window.addEventListener('error', (e) => log('error', { message: e.message, where: `${String(e.filename).split('/').pop()}:${e.lineno}` }));
 window.addEventListener('unhandledrejection', (e) => log('error', { message: e.reason instanceof Error ? e.reason.message : String(e.reason) }));

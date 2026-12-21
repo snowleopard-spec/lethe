@@ -64,3 +64,32 @@ fn download_done_script_escapes_the_name() {
     // Quotes, backslashes, line separators and angle brackets can't break out of the string.
     assert_eq!(js_string("x\"};alert(1)//\\\u{2028}</script>"), "\"x\\\"};alert(1)//\\\\\\u2028\\u003c/script\\u003e\"");
 }
+
+#[test]
+fn utc_stamp_formats_civil_time() {
+    use std::time::{Duration, UNIX_EPOCH};
+    assert_eq!(log::utc_stamp(UNIX_EPOCH), "19700101-000000");
+    // 2026-12-21T11:24:33Z
+    assert_eq!(log::utc_stamp(UNIX_EPOCH + Duration::from_secs(1_797_852_273)), "20261221-112433");
+    // 2024-02-29T23:59:59Z (leap day)
+    assert_eq!(log::utc_stamp(UNIX_EPOCH + Duration::from_secs(1_709_251_199)), "20240229-235959");
+}
+
+#[test]
+fn export_moves_the_log_and_never_overwrites() {
+    let base = std::env::temp_dir().join(format!("lethe-export-{}", std::process::id()));
+    let (dir, dest) = (base.join("logs"), base.join("shared"));
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(log::export(&dir, &dest, "20261221-112433").unwrap(), None); // nothing to save
+    std::fs::write(dir.join("lethe.1.log"), "a\n").unwrap();
+    std::fs::write(dir.join("lethe.log"), "b\n").unwrap();
+    let name = log::export(&dir, &dest, "20261221-112433").unwrap().unwrap();
+    assert_eq!(name, "20261221-112433Z-lethe.log");
+    assert_eq!(std::fs::read_to_string(dest.join(&name)).unwrap(), "a\nb\n");
+    assert!(!dir.join("lethe.log").exists() && !dir.join("lethe.1.log").exists());
+    log::append(&dir, &["c".to_string()]).unwrap();
+    let second = log::export(&dir, &dest, "20261221-112433").unwrap().unwrap();
+    assert_eq!(second, "20261221-112433Z-1-lethe.log");
+    assert_eq!(std::fs::read_to_string(dest.join(&second)).unwrap(), "c\n");
+    std::fs::remove_dir_all(&base).unwrap();
+}

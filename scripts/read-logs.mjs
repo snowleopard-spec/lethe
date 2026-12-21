@@ -1,5 +1,5 @@
 // pygolab: summarise Lethe diagnostic logs sent from the main account
-// (/Users/Shared/Lethe-logs, written by scripts/send-logs.sh).
+// (/Users/Shared/Lethe-logs: Lethe.app's Save log button and quit, or scripts/send-logs.sh).
 //
 //   npm run logs                 the newest log file
 //   npm run logs -- <file>       a given file
@@ -12,7 +12,9 @@ const args = process.argv.slice(2);
 const raw = args.includes('--raw');
 let file = args.find((a) => !a.startsWith('--'));
 if (!file) {
-  const files = fs.existsSync(DIR) ? fs.readdirSync(DIR).filter((f) => f.endsWith('.log')).sort() : [];
+  // Newest by time: script copies are named in local time, Lethe.app's saves in UTC (…Z-lethe.log).
+  const files = fs.existsSync(DIR) ? fs.readdirSync(DIR).filter((f) => f.endsWith('.log'))
+    .sort((a, b) => fs.statSync(path.join(DIR, a)).mtimeMs - fs.statSync(path.join(DIR, b)).mtimeMs) : [];
   if (!files.length) {
     console.error(`No logs in ${DIR}. On the main account: bash /Users/Shared/Lethe-send-logs.sh`);
     process.exit(1);

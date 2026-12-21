@@ -18,20 +18,23 @@ test('tauri.conf.json CSP matches', () => {
   expect(conf.app.security.capabilities).toEqual(['main']);
 });
 
-test('the only capability grants only the log command', () => {
+test('the only capability grants only the two log commands', () => {
   const files = fs.readdirSync('src-tauri/capabilities');
   expect(files).toEqual(['main.json']);
   const cap = JSON.parse(fs.readFileSync('src-tauri/capabilities/main.json', 'utf8'));
   expect(cap.windows).toEqual(['main']);
-  expect(cap.permissions).toEqual(['allow-log-append']);
+  expect(cap.permissions).toEqual(['allow-log-append', 'allow-log-export']);
 });
 
-test('entitlements are exactly the four in SPEC_B B3.1', () => {
-  const keys = [...fs.readFileSync('src-tauri/Entitlements.plist', 'utf8').matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1]).sort();
+test('entitlements are exactly the five in SPEC_B B3.1; the one path exception is the shared log folder', () => {
+  const xml = fs.readFileSync('src-tauri/Entitlements.plist', 'utf8');
+  const keys = [...xml.matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1]).sort();
   expect(keys).toEqual([
     'com.apple.security.app-sandbox',
     'com.apple.security.files.downloads.read-write',
     'com.apple.security.files.user-selected.read-only',
     'com.apple.security.network.client',
+    'com.apple.security.temporary-exception.files.absolute-path.read-write',
   ]);
+  expect([...xml.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1])).toEqual(['/Users/Shared/Lethe-logs/']);
 });

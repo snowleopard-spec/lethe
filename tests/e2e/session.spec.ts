@@ -222,6 +222,69 @@ test('Accept redaction is always offered on a failed result: one click, then one
   expect(downloads).toBe(1);
 });
 
+/** A box through the signature drawing of fixture 24 (Check B3 fails on it), x in user space. */
+async function signatureBox(page: Page, x0: number, x1: number): Promise<void> {
+  await page.getByRole('group', { name: 'Tool' }).getByRole('button', { name: 'Box' }).click();
+  const b = (await page.locator('.page').boundingBox())!;
+  const k = b.width / 612;
+  await page.mouse.move(b.x + x0 * k, b.y + (792 - 505) * k);
+  await page.mouse.down();
+  await page.mouse.move(b.x + x1 * k, b.y + (792 - 475) * k, { steps: 4 });
+  await page.mouse.up();
+}
+
+test('an accepted failure is not asked about again in the same document; a new one is', async ({ page }) => {
+  await open(page, '24-vector-signature.pdf');
+  await page.waitForSelector('.page canvas.render');
+  await signatureBox(page, 80, 140);
+  await redact(page);
+  await expect(page.locator('.panel-head h2')).toHaveText(/Not saved/i);
+  await page.getByRole('button', { name: 'Accept redaction' }).click();
+  await expect(page.locator('.panel-head h2')).toHaveText(/Accepted/i);
+  // Another section, which passes on its own: the same failure stays accepted.
+  await findAndMark(page, 'the landlord');
+  await redact(page);
+  await expect(page.locator('.panel-head h2')).toHaveText(/Accepted · not verified/i);
+  await expect(page.getByRole('button', { name: 'Accept redaction' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Download' })).toBeVisible();
+  // A new failure (a second box through the signature) must be accepted again.
+  await signatureBox(page, 150, 210);
+  await redact(page);
+  await expect(page.locator('.panel-head h2')).toHaveText(/Not saved/i);
+  await expect(page.getByRole('button', { name: 'Accept redaction' })).toBeVisible();
+  // Opening the document again forgets what was accepted.
+  await open(page, '24-vector-signature.pdf');
+  await page.waitForSelector('.page canvas.render');
+  await signatureBox(page, 80, 140);
+  await redact(page);
+  await expect(page.getByRole('button', { name: 'Accept redaction' })).toBeVisible();
+});
+
+test('Save log (Lethe.app): writes pending lines, then saves the log; not shown in a browser', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __calls: string[] }).__calls = [];
+    (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args: { lines?: string[] }) => {
+        const w = window as unknown as { __calls: string[] };
+        if (cmd === 'log_append') w.__calls.push(...(args.lines ?? []).map((l) => `append:${JSON.parse(l).ev}`));
+        if (cmd === 'log_export') { w.__calls.push('export'); return '20261221-112433Z-lethe.log'; }
+      },
+    };
+  });
+  await open(page, '01-plain.pdf');
+  await page.getByRole('button', { name: 'Save log' }).click();
+  await expect(page.locator('.readout')).toHaveText('Log saved');
+  const calls: string[] = await page.evaluate(() => (window as unknown as { __calls: string[] }).__calls);
+  expect(calls.indexOf('append:log-save')).toBeGreaterThan(-1);
+  expect(calls.indexOf('export')).toBeGreaterThan(calls.indexOf('append:log-save'));
+  expect(calls.filter((c) => c === 'export')).toHaveLength(1);
+});
+
+test('no Save log button in a plain browser', async ({ page }) => {
+  await open(page, '01-plain.pdf');
+  await expect(page.getByRole('button', { name: 'Save log' })).toHaveCount(0);
+});
+
 test('encrypted PDF: password prompt, then redaction to an unencrypted copy', async ({ page }) => {
   await open(page, '26-encrypted.pdf');
   await page.getByLabel('Password').fill('wrong');
@@ -481,6 +544,8 @@ test('Lethe.app confirms the save: saved, wrong size, and no answer', async ({ p
   const save = async () => {
     const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download' }).click()]);
     await expect(page.locator('.notice', { hasText: 'Saving…' })).toBeVisible();
+    // The button itself shows the save (owner, 2026-12-21): disabled while saving.
+    await expect(page.getByRole('button', { name: 'Saving…' })).toBeDisabled();
     return fs.statSync((await d.path())!).size;
   };
 
@@ -488,6 +553,7 @@ test('Lethe.app confirms the save: saved, wrong size, and no answer', async ({ p
   const size = await save();
   await done({ ok: true, name: '01-plain_redacted (1).pdf', bytes: size });
   await expect(page.locator('.notice.ok')).toContainText('Saved to Downloads as 01-plain_redacted (1).pdf');
+  await expect(page.getByRole('button', { name: 'Saved · download again' })).toBeEnabled();
 
   // 2. Wrong size on disk → an error, never "Saved".
   await save();

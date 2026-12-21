@@ -1,7 +1,7 @@
 // The Lethe UI (SPEC §4). Plain TypeScript + DOM.
 
 import { h, s, icon, clear, formatBytes } from './dom';
-import { log, timed } from '../log';
+import { canSaveLog, saveLog, log, timed } from '../log';
 import { sizeNotice } from './size';
 import { connect, stop } from '../workers/rpc';
 import type { Engines } from '../pipeline/engines';
@@ -107,6 +107,14 @@ export class App {
    * list above it already says what was found).
    */
   private accepted = false;
+  /**
+   * Failures the user has accepted in this document (check, mark, page, region): a later run
+   * whose failures are all among them is accepted without asking again (owner, 2026-12-21).
+   */
+  private acceptedFailures = new Set<string>();
+  /** Save log status in the top bar, cleared after a few seconds. */
+  private logStatus = '';
+  private logStatusTimer = 0;
   private workers: Workers | null = null;
   private doc: Doc | null = null;
   private pendingFile: { name: string; bytes: Uint8Array } | null = null;
@@ -171,6 +179,7 @@ export class App {
       h('div', { class: 'top-right' },
         h('label', { class: 'search' }, icon('search', 14), this.searchInput),
         this.readout,
+        canSaveLog() ? h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Save log', title: 'Save log to /Users/Shared/Lethe-logs', onclick: () => void this.saveLogNow() }, icon('log', 16)) : null,
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Help and known limits', title: 'Help and known limits', onclick: () => { this.showHelp = true; this.renderHelp(); } }, icon('help', 16)),
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Open a PDF (⌘O)', title: 'Open a PDF (⌘O)', onclick: () => this.fileInput.click() }, icon('open', 16)),
       ),
@@ -263,6 +272,7 @@ export class App {
     this.confirmLeaveOut = false;
     this.leftOut = [];
     this.accepted = false;
+    this.acceptedFailures.clear();
     this.page = 0;
     this.zoom = 1;
     this.maximum = false; // not persisted (§4.4)
@@ -693,6 +703,11 @@ export class App {
       const base = this.doc.name.replace(/\.pdf$/i, '');
       this.result = { gate: r.gate, output: r.output, name: `${base}_redacted${this.maximum ? '_max' : ''}.pdf` };
       this.phase = r.gate.passed ? 'passed' : 'failed';
+      // Failures already accepted in this document are not asked about again (owner, 2026-12-21).
+      if (!r.gate.passed && r.output.length && this.failureKeys(r.gate).every((k) => this.acceptedFailures.has(k))) {
+        this.accepted = true;
+        log('accept-carried', { failed: r.gate.checks.filter((c) => !c.passed).map((c) => c.id).join('') });
+      }
     } catch (e) {
       this.result = {
         gate: { passed: false, mode: this.maximum ? 'maximum' : 'normal', perMarkCoverage: {}, checks: [{ id: 'C', name: 'Pipeline', passed: false, summary: 'Stopped', details: [{ message: OUT_OF_MEMORY.test(String(e instanceof Error ? e.message : e))
@@ -831,9 +846,50 @@ export class App {
     this.searchInput.disabled = !enabled;
     this.toolText.setAttribute('aria-pressed', String(this.tool === 'text'));
     this.toolBox.setAttribute('aria-pressed', String(this.tool === 'box'));
-    this.readout.textContent = this.doc
+    this.readout.textContent = this.logStatus || (this.doc
       ? `${this.findStatus ? this.findStatus + ' · ' : ''}${this.page + 1} / ${this.doc.pages.length} · ${Math.round(this.zoom * 100)}%`
-      : '';
+      : '');
+  }
+
+  /** One key per failure detail: check, mark, page and region (whole points), else the message. */
+  private failureKeys(gate: GateResult): string[] {
+    return gate.checks.filter((c) => !c.passed).flatMap((c) => (c.details.length ? c.details : [{ message: c.summary }]).map((d) => {
+      const g = d.region ? [d.region.x0, d.region.y0, d.region.x1, d.region.y1].map((v) => Math.round(v)).join(',') : d.message;
+      return `${c.id}|${d.markId ?? ''}|${d.page ?? ''}|${g}`;
+    }));
+  }
+
+  private acceptRedaction(gate: GateResult): void {
+    this.accepted = true;
+    this.confirmLeaveOut = false;
+    for (const k of this.failureKeys(gate)) this.acceptedFailures.add(k);
+    log('accept-anyway', { failed: gate.checks.filter((c) => !c.passed).map((c) => c.id).join('') });
+    this.renderPanel();
+  }
+
+  /**
+   * The result's Download button. Lethe.app reports the save, so the button itself shows it:
+   * "Saving…" (disabled), then "Saved" (owner, 2026-12-21: a first click looked like it did
+   * nothing, as the notice sat at the top of a scrolled panel, so the file was saved twice).
+   */
+  private downloadButton(anyway: boolean): HTMLButtonElement {
+    const st = this.save?.state;
+    return h('button', { type: 'button', class: st === 'saved' ? 'secondary' : 'primary light', disabled: st === 'saving' ? true : undefined, onclick: () => this.download(anyway) },
+      icon(st === 'saved' ? 'check' : 'download', 16), st === 'saving' ? 'Saving…' : st === 'saved' ? 'Saved · download again' : 'Download');
+  }
+
+  private async saveLogNow(): Promise<void> {
+    let status: string;
+    try {
+      const name = await saveLog();
+      status = name ? 'Log saved' : 'Log saved (nothing new)';
+    } catch {
+      status = 'Log not saved';
+    }
+    this.logStatus = status;
+    this.renderTop();
+    window.clearTimeout(this.logStatusTimer);
+    this.logStatusTimer = window.setTimeout(() => { this.logStatus = ''; this.renderTop(); }, 3000);
   }
 
   private renderRail(): void {
@@ -1085,8 +1141,6 @@ export class App {
       h('h2', { class: passed ? 'ok' : 'bad' }, passed ? icon('check', 15) : icon('x', 15), passed ? 'Verified' : this.accepted ? 'Accepted · not verified' : 'Not saved'),
     ));
     const scroll = h('div', { class: 'panel-scroll' });
-    const saved = this.saveNotice();
-    if (saved) scroll.append(saved);
     if (this.leftOut.length) {
       scroll.append(h('div', { class: 'notice warn', role: 'note' }, icon('alert', 14),
         h('span', {}, 'Left unredacted: ', h('strong', {}, this.leftOut.join('; ')))));
@@ -1139,15 +1193,17 @@ export class App {
     scroll.append(this.marksList(passed && r.gate.mode === 'normal' ? r.gate.perMarkCoverage : undefined));
     this.panel.append(scroll);
     const foot = h('div', { class: 'panel-foot' });
-    if (passed) foot.append(h('button', { type: 'button', class: 'primary light', onclick: () => this.download() }, icon('download', 16), 'Download'));
-    else if (this.accepted) foot.append(h('button', { type: 'button', class: 'primary light', onclick: () => this.download(true) }, icon('download', 16), 'Download'));
+    const saved = this.saveNotice();
+    if ((passed || this.accepted) && saved) foot.append(saved);
+    if (passed) foot.append(this.downloadButton(false));
+    else if (this.accepted) foot.append(this.downloadButton(true));
     else if (leavable && this.confirmLeaveOut) {
       foot.append(h('button', { type: 'button', class: 'primary', onclick: () => this.redactTheRest(leavable) }, `Leave ${leavable.length === 1 ? 'it' : 'them'} unredacted, redact the rest`));
       foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => { this.confirmLeaveOut = false; this.renderPanel(); } }, 'Cancel'));
     } else {
       if (leavable) foot.append(h('button', { type: 'button', class: 'secondary', onclick: () => { this.confirmLeaveOut = true; this.renderPanel(); } }, 'Redact the rest…'));
       // No output (the pipeline stopped): nothing to accept.
-      if (r.output.length) foot.append(h('button', { type: 'button', class: 'secondary anyway', onclick: () => { this.accepted = true; this.confirmLeaveOut = false; log('accept-anyway', { failed: r.gate.checks.filter((c) => !c.passed).map((c) => c.id).join('') }); this.renderPanel(); } }, 'Accept redaction'));
+      if (r.output.length) foot.append(h('button', { type: 'button', class: 'secondary anyway', onclick: () => this.acceptRedaction(r.gate) }, 'Accept redaction'));
     }
     foot.append(...this.modeControls());
     foot.append(h('div', { class: 'foot-note' }, passed || this.accepted

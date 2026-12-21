@@ -83,36 +83,22 @@ replaced by its length, like `"<15 chars>"`.
 
 ### How to send it
 
-After using Lethe on the PDFs you want to report on:
+Lethe now sends it itself:
 
-1. **Quit Lethe** (⌘Q), so the log can be cleared after it's copied.
-2. **In Terminal**, run:
+- **When you quit Lethe** (⌘Q or closing its window), it saves the log to
+  `/Users/Shared/Lethe-logs/` and starts a fresh one.
+- **Any time**, click the **Save log** button (the page icon in the top bar, left of
+  **?**). The top bar says "Log saved" for a moment.
 
-   ```sh
-   bash /Users/Shared/Lethe-send-logs.sh --clear
-   ```
+Then **tell `pygolab`** (Claude Code) that the log was sent, with a sentence on which
+session was the problem, for example "the second PDF, about 20 pages, took ages to
+verify". The log has no file names, so this helps match it up. On `pygolab` it's read with
+`npm run logs`.
 
-3. **Check the output.** It should say something like:
-
-   ```
-   copied 312 lines → /Users/Shared/Lethe-logs/20261217-221500-lethe.log
-   cleared the log
-   ```
-
-   The first time, macOS may ask whether Terminal may access data from other apps (the
-   log is inside Lethe's sandbox folder). Click **Allow**, and run the command again if
-   nothing was copied.
-4. **Tell `pygolab`** (Claude Code) that the log was sent, with a sentence on which
-   session was the problem, for example "the second PDF, about 20 pages, took ages to
-   verify". The log has no file names, so this helps match it up. On `pygolab` it's
-   read with `npm run logs`.
-
-What `--clear` does: it copies the log first, then empties Lethe's own log, so each log
-you send covers only the sessions since the last one. Nothing is lost: what's cleared
-was just copied to `/Users/Shared/Lethe-logs/`. If Lethe is still running, it copies but
-doesn't clear, and tells you to quit and run it again. Without `--clear`
-(`bash /Users/Shared/Lethe-send-logs.sh`) it only copies, and the next copy includes
-everything again.
+Saved logs are named by the time in UTC, like `20261221-112433Z-lethe.log`. The old
+Terminal command (`bash /Users/Shared/Lethe-send-logs.sh --clear`) still works, for
+example if `/Users/Shared/Lethe-logs/` was deleted: Lethe can write into that folder but
+not create it, and the script creates it.
 
 The log lives in `~/Library/Containers/com.lethe.app/Data/Library/Logs/Lethe/` and is
 capped at about 10 MB (it rotates to `lethe.1.log` at 5 MB).
@@ -189,8 +175,9 @@ sandbox can't be the network block. Lethe blocks the network in its own code:
   navigation, so it can't hand a web address to your browser;
 - it saves only its own redacted files, and only to Downloads;
 - no default right-click menu (which offers *Search with Google* and *Share*);
-- the page can call exactly one piece of native code: appending lines to Lethe's own
-  log file (no reading, no other files, size-limited).
+- the page can call exactly two pieces of native code: appending lines to Lethe's own
+  log file (size-limited), and saving that log to `/Users/Shared/Lethe-logs/`, the one
+  folder outside Downloads it may write to.
 
 Every build is tested on `pygolab` by a version of the app that tries to reach the
 internet in every way it can; every attempt must fail before a build is published.
