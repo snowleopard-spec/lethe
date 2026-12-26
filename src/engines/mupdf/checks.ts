@@ -2,7 +2,7 @@
 
 import { mupdf, pageChars, renderPage, timeInto, type Stats } from './util';
 import { unchangedPages } from './samepage';
-import { patternUnder } from './patterns';
+import { PaintTracker, paintsUnder, patternUnder } from './patterns';
 import type { Char, GateDetail, Matrix, PdfQuad } from '../../model/types';
 import { groupByPage, type MarkRegion } from '../../model/regions';
 import { apply, invert, quadBBox, quadCenter, quadsIntersect, rectToQuad, insideDistance } from '../../model/geometry';
@@ -159,26 +159,36 @@ export const B3_MESSAGE = (page: number) => `Page ${page + 1}: a drawing extends
 /** B3 under a text mark: there is no box to enlarge (owner's log, 2026-12-19). */
 export const B3_TEXT_MESSAGE = (page: number) => `Page ${page + 1}: a curved shape behind the marked text remains. Box it or use Maximum mode.`;
 
-/** B3: remaining line art under a mark must be simple shapes. */
+/**
+ * B3: remaining line art under a mark must be simple shapes. A drawing in a repeated pattern is
+ * under every mark that the pattern's filled area touches, whichever cell the mark is over;
+ * there, separate straight lines that cross the cell from edge to edge (a hatch) are simple too.
+ */
 export function checkB3(doc: mupdf.PDFDocument, regions: MarkRegion[]): GateDetail[] {
   const out: GateDetail[] = [];
   const hairline = new mupdf.StrokeState({ lineCap: 'Butt', lineJoin: 'Miter', lineWidth: 0, miterLimit: 10 });
   for (const [page, list] of byPage(regions)) {
     const p = doc.loadPage(page);
     const seen = new Set<string>();
+    const track = new PaintTracker();
     const test = (path: mupdf.Path, ctm: Matrix, stroke: mupdf.StrokeState, fill: boolean) => {
       const b = path.getBounds(stroke, ctm);
       const bq = rectToQuad({ x0: b[0], y0: b[1], x1: b[2], y1: b[3] });
+      const where = track.repeated ? track.painted(bq) : { place: bq, clips: [] };
+      let simple: boolean | null = null; // worked out once, and only if a mark is touched
       for (const reg of list) {
-        if (!reg.box.some((q) => quadsIntersect(bq, q))) continue;
-        if (isSimplePath(subpaths(path, ctm, fill))) continue;
-        const key = reg.markId;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({ page, markId: reg.markId, engine: 'mupdf', region: { x0: b[0], y0: b[1], x1: b[2], y1: b[3] }, message: reg.kind === 'text' ? B3_TEXT_MESSAGE(page) : B3_MESSAGE(page) });
+        if (seen.has(reg.markId) || !reg.box.some((q) => paintsUnder(where, q))) continue;
+        if (simple === null) {
+          const subs = subpaths(path, ctm, fill);
+          simple = isSimplePath(subs) || (track.repeated && !fill && subs.every((s) => s.length === 0 || (s.length === 1 && s[0].kind === 'line' && track.atCellEdge(s[0].x0, s[0].y0) && track.atCellEdge(s[0].x1, s[0].y1))));
+        }
+        if (simple) break;
+        seen.add(reg.markId);
+        out.push({ page, markId: reg.markId, engine: 'mupdf', region: quadBBox(where.place), message: reg.kind === 'text' ? B3_TEXT_MESSAGE(page) : B3_MESSAGE(page) });
       }
     };
     const dev = new mupdf.Device({
+      ...track.callbacks,
       fillPath(path: mupdf.Path, _eo: boolean, ctm: number[]) { test(path, ctm as Matrix, hairline, true); },
       strokePath(path: mupdf.Path, stroke: mupdf.StrokeState, ctm: number[]) { test(path, ctm as Matrix, stroke, false); },
     });

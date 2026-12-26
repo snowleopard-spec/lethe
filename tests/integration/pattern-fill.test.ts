@@ -83,3 +83,60 @@ describe('what still passes', () => {
     }))).failures).toBe('');
   });
 });
+
+// Drawings in a repeated pattern (LETHE-10): MuPDF reports only the first cell, so one under a
+// mark in any other cell used to pass. The first cell here is at the page's bottom left.
+describe('a drawing in a repeated pattern', () => {
+  const drawn = (content: string, fill = '20 400 500 300 re f', extra: Res = {}): Build => (d) => ({ res: { Pattern: { P1: cell(d, content, {}, 50, 50, [0, 0], extra) } }, content: `/Pattern cs /P1 scn ${fill}` });
+  const CURVE = '10 10 m 20 40 30 0 40 30 c S';
+  const FAILS = 'Page 1: a drawing extends beyond your box.';
+  const failing: Record<string, Build> = {
+    'a curve': drawn(CURVE),
+    'a filled outline of straight edges': drawn('10 10 m 25 40 l 40 10 l h f'),
+    'an open zigzag': drawn('10 10 m 25 40 l 40 10 l S'),
+    'separate short strokes': drawn('10 10 m 20 40 l 25 10 m 35 40 l S'),
+    'a curve clipped inside the cell': drawn(`0 0 50 50 re W n ${CURVE}`),
+    'a scaled and turned pattern': drawn(CURVE, undefined, { Matrix: [0.7, 0.7, -0.7, 0.7, 13, 5] }),
+    'a curve in a form in the pattern': (d) => ({ res: { Pattern: { P1: cell(d, '/X Do', { XObject: { X: form(d, CURVE, {}) } }, 50, 50, [0, 0]) } }, content: '/Pattern cs /P1 scn 20 400 500 300 re f' }),
+    'a curve in a pattern in the pattern': (d) => ({ res: { Pattern: { P1: cell(d, '/Pattern cs /P2 scn 0 0 200 200 re f', { Pattern: { P2: cell(d, CURVE, {}, 50, 50, [0, 0]) } }, 200, 200, [0, 0]) } }, content: '/Pattern cs /P1 scn 20 400 500 300 re f' }),
+  };
+  for (const [name, build] of Object.entries(failing)) {
+    it(`fails: ${name}`, async () => { expect((await redacted(build)).failures).toContain(FAILS); });
+  }
+  it('fails under a text mark', async () => {
+    expect((await redacted(drawn(CURVE), { find: 'ordinary' })).failures).toContain('Page 1: a curved shape behind the marked text remains.');
+  });
+  const passing: Record<string, Build> = {
+    'a plain fill': drawn('0.8 g 0 0 50 50 re f'),
+    'straight lines': drawn('0 25 m 50 25 l S 25 0 m 25 50 l S'),
+    'a diagonal hatch': drawn('0 0 m 50 50 l S'),
+    'a diagonal hatch, corners in one path': drawn('0 0 m 50 50 l -10 40 m 10 60 l 40 -10 m 60 10 l S'),
+    'a diagonal cross-hatch in one path': drawn('0 0 m 50 50 l 0 50 m 50 0 l S'),
+    'a curve in a shape beside the box': drawn(CURVE, '260 400 200 300 re f'),
+  };
+  for (const [name, build] of Object.entries(passing)) {
+    it(`passes: ${name}`, async () => { expect((await redacted(build)).failures).toBe(''); });
+  }
+  it('passes: a hatch with the box over its first cell too', async () => {
+    expect((await redacted(drawn('0 0 m 50 50 l 0 50 m 50 0 l S', '0 0 300 300 re f'), { area: { x0: 0, y0: 740, x1: 60, y1: 792 } })).failures).toBe('');
+  });
+  it('passes: a box covering the whole shape', async () => {
+    expect((await redacted(drawn(CURVE, '160 540 80 40 re f'))).failures).toBe('');
+  });
+  it('is quick with a dense pattern and many marks', async () => {
+    const lines = Array.from({ length: 5000 }, (_, i) => `0 ${i / 100} m 50 ${i / 100} l S`).join('\n');
+    const d = new mupdf.PDFDocument();
+    const P1 = cell(d, lines, {}, 50, 50, [0, 0]);
+    const fills = Array.from({ length: 12 }, (_, i) => `20 ${20 + i * 60} 500 50 re f`).join('\n');
+    d.insertPage(-1, d.addPage([0, 0, 612, 792], 0, { Pattern: { P1 } }, `/Pattern cs /P1 scn ${fills}`));
+    const s = await openSession(d.saveToBuffer('compress').asUint8Array().slice());
+    const marks = await marksFrom(s, Array.from({ length: 30 }, (_, i) => ({ area: { x0: 30 + (i % 5) * 90, y0: 40 + Math.floor(i / 5) * 110, x1: 100 + (i % 5) * 90, y1: 70 + Math.floor(i / 5) * 110 } })));
+    const regions = await s.engines.mupdf.regions(marks);
+    const t0 = performance.now();
+    const b = await s.engines.mupdf.checkB('working', regions, { b2: false, b3: true });
+    const ms = performance.now() - t0;
+    if (process.env.LETHE_TIMES) process.stderr.write(`dense pattern: ${Math.round(ms)} ms\n`);
+    expect(b.b3).toEqual([]);
+    expect(ms).toBeLessThan(20_000); // generous: guards against a blow-up, not a benchmark
+  });
+});
