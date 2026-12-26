@@ -644,6 +644,7 @@ export class App {
     this.phase = 'applying';
     this.highlight = null;
     this.result = null;
+    const marks = this.marks.slice();
     const order: StepId[] = this.maximum
       ? ['redact', 'clean', 'rasterise', 'text-mupdf', 'text-pdfjs', 'text-pdfium', 'pixels', 'structure', 'unchanged', 'visual']
       : ['redact', 'clean', 'text-mupdf', 'text-pdfjs', 'text-pdfium', 'pixels', 'structure', 'unchanged'];
@@ -656,7 +657,7 @@ export class App {
       text: this.marks.filter((m) => m.kind === 'text').length, area: this.marks.filter((m) => m.kind === 'area').length,
     });
     for (const m of this.marks) log('mark-geometry', { id: m.id, page: m.page, kind: m.kind, box: this.markPageQuads(m).flatMap((q) => { const b = quadBBox(q); return [b.x0, b.y0, b.x1, b.y1].map((v) => Math.round(v * 10) / 10); }) });
-    const once = () => redactAndVerify(this.workers!.engines, this.marks.slice(), { mode: this.maximum ? 'maximum' : 'normal', dpi: this.dpi }, (ev) => {
+    const once = () => redactAndVerify(this.workers!.engines, marks, { mode: this.maximum ? 'maximum' : 'normal', dpi: this.dpi }, (ev) => {
       if (ev.state === 'active') stepStart.set(ev.step, performance.now());
       else log('step', { step: ev.step, state: ev.state, ms: Math.round(performance.now() - (stepStart.get(ev.step) ?? t0)) });
       this.steps.set(ev.step, ev.state);
@@ -719,6 +720,9 @@ export class App {
       this.phase = 'failed';
       log('apply-error', { ms: Math.round(performance.now() - t0), error: e instanceof Error ? e.message : String(e) });
     }
+    // Marks that arrived during the run (a search or a drag still waiting for the page's text)
+    // are not in this output, so, as with any mark change, the result is discarded.
+    if (this.marks.length !== marks.length || this.marks.some((m, i) => m !== marks[i])) this.leaveResult('mark-change');
     this.render();
   }
 
