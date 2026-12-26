@@ -51,9 +51,14 @@ function uniformUnder(pm: mupdf.Pixmap, ctm: Matrix, q: PdfQuad): { ok: boolean;
   const lo = new Array(n).fill(255), hi = new Array(n).fill(0);
   let count = 0;
   const inside = (u: number, v: number) => { const [x, y] = apply(ctm, u / w, v / h); return insideDistance(q, x, y) >= 0; };
+  const covered = (u: number, v: number) => inside(u - 1, v - 1) && inside(u + 2, v - 1) && inside(u - 1, v + 2) && inside(u + 2, v + 2);
   for (let v = y0; v <= y1; v++) {
-    for (let u = x0; u <= x1; u++) {
-      if (!(inside(u - 1, v - 1) && inside(u + 2, v - 1) && inside(u - 1, v + 2) && inside(u + 2, v + 2))) continue;
+    // The covered pixels of a row are one run (the mark is convex): find its two ends, then
+    // read the pixels between them without testing each one's position.
+    let ua = x0, ub = x1;
+    while (ua <= ub && !covered(ua, v)) ua++;
+    while (ub > ua && !covered(ub, v)) ub--;
+    for (let u = ua; u <= ub; u++) {
       count++;
       const o = v * stride + u * n;
       for (let c = 0; c < n; c++) { const val = px[o + c]; if (val < lo[c]) lo[c] = val; if (val > hi[c]) hi[c] = val; }
