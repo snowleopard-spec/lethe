@@ -1,8 +1,8 @@
 // §6.3–6.6: apply redactions, strip, prune, save; rasterise for Maximum mode.
 
-import { mupdf, openPdf, save, allObjects, nameOf, pageInfo, pageObject, randomId, streamBytes, withStream } from './util';
+import { mupdf, openPdf, save, allObjects, isSoftMaskIn, nameOf, pageInfo, pageObject, randomId, streamBytes, withStream } from './util';
 import { readPageContents, writePageContents, contentStreamObjects } from './flatten';
-import { parseContent, serialize, resourceUse, emptyUse, type ResourceUse } from '../../pdf/content';
+import { parseContent, serialize, dropUnusedPaint, resourceUse, emptyUse, type ResourceUse } from '../../pdf/content';
 import { splitTJ } from '../../pdf/tj';
 import { stripJpegMetadata, isDctOnly } from '../../pdf/jpeg';
 import type { Mark, PdfQuad } from '../../model/types';
@@ -131,34 +131,41 @@ export function strip(doc: mupdf.PDFDocument): void {
   }
 }
 
-type Owner = { content: Uint8Array; resources: mupdf.PDFObject };
+type Owner = { content: Uint8Array; resources: mupdf.PDFObject; write: (bytes: Uint8Array) => void };
 
 function owners(doc: mupdf.PDFDocument): Owner[] {
   const out: Owner[] = [];
   for (let i = 0; i < doc.countPages(); i++) {
     const p = pageObject(doc, i);
-    out.push({ content: readPageContents(p), resources: p.getInheritable('Resources') });
+    out.push({ content: readPageContents(p), resources: p.getInheritable('Resources'), write: (b) => writePageContents(doc, p, b) });
   }
-  for (const o of contentStreamObjects(doc)) out.push({ content: streamBytes(o), resources: o.get('Resources') });
+  for (const o of contentStreamObjects(doc)) out.push({ content: streamBytes(o), resources: o.get('Resources'), write: (b) => o.writeStream(b) });
   for (const [, ref] of allObjects(doc)) {
     const f = ref.resolve();
     if (!f.isDictionary() || nameOf(f.get('Subtype')) !== 'Type3') continue;
     const procs = f.get('CharProcs');
-    procs.forEach((p) => out.push({ content: streamBytes(p), resources: f.get('Resources') }));
+    procs.forEach((p) => out.push({ content: streamBytes(p), resources: f.get('Resources'), write: (b) => p.writeStream(b) }));
   }
   return out;
 }
 
 const PRUNE = ['Font', 'XObject', 'ExtGState', 'Pattern', 'Shading'] as const;
 
-/** §6.5: delete resource entries no content stream uses. Returns the number removed. */
+/**
+ * §6.5: delete resource entries no content stream uses, after dropping pattern and soft-mask
+ * selections that redaction left with nothing to paint. Returns the number of changes.
+ */
 export function pruneResources(doc: mupdf.PDFDocument): number {
   // A category dictionary can be shared; collect use per dictionary identity.
   const uses = new Map<string, { dict: mupdf.PDFObject; names: Set<string> }>();
   let directId = 0;
+  let removed = 0;
   for (const own of owners(doc)) {
     if (own.resources.isNull()) continue;
-    const use: ResourceUse = resourceUse(parseContent(own.content), emptyUse());
+    const parsed = parseContent(own.content);
+    const ops = dropUnusedPaint(parsed, isSoftMaskIn(own.resources));
+    if (ops !== parsed) { own.write(serialize(ops)); removed++; }
+    const use: ResourceUse = resourceUse(ops, emptyUse());
     for (const cat of PRUNE) {
       const d = own.resources.get(cat);
       if (d.isNull()) continue;
@@ -168,7 +175,6 @@ export function pruneResources(doc: mupdf.PDFDocument): number {
       uses.set(key, e);
     }
   }
-  let removed = 0;
   for (const { dict, names } of uses.values()) {
     const del: string[] = [];
     dict.forEach((_v, k) => { if (!names.has(String(k))) del.push(String(k)); });

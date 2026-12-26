@@ -214,6 +214,45 @@ export function resourceUse(ops: Op[], into: ResourceUse = emptyUse()): Resource
   return into;
 }
 
+const FILL_PAINT = new Set(['f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'Do', 'BI', 'Tj', 'TJ', "'", '"']);
+const STROKE_PAINT = new Set(['S', 's', 'B', 'B*', 'b', 'b*', 'Do', 'BI', 'Tj', 'TJ', "'", '"']);
+const FILL_COLOUR = new Set(['g', 'rg', 'k', 'cs', 'sc', 'scn']);
+const STROKE_COLOUR = new Set(['G', 'RG', 'K', 'CS', 'SC', 'SCN']);
+
+/**
+ * Remove operators that select a pattern (`/P scn`) or a soft mask (`/G gs`) nothing is then
+ * painted with. Redaction removes a fully covered shape or image but leaves these behind, and
+ * they would keep the pattern's picture or the mask's image in the file. Drawing is unchanged:
+ * an operator is dropped only when no painting operator runs while it is in force (until its
+ * state is restored, or, for a pattern, until another colour replaces it).
+ */
+export function dropUnusedPaint(ops: Op[], isSoftMask: (gsName: string) => boolean): Op[] {
+  const unused = new Set<Op>();
+  type State = { fill: Op | null; stroke: Op | null; masks: Op[] };
+  let st: State = { fill: null, stroke: null, masks: [] };
+  const stack: State[] = [];
+  for (const o of ops) {
+    const last = o.operands[o.operands.length - 1];
+    if (o.op === 'q') { stack.push(st); st = { ...st }; continue; }
+    if (o.op === 'Q') { st = stack.pop() ?? st; continue; }
+    if (FILL_COLOUR.has(o.op)) {
+      st.fill = o.op === 'scn' && last?.t === 'name' ? o : null;
+      if (st.fill) unused.add(o);
+    } else if (STROKE_COLOUR.has(o.op)) {
+      st.stroke = o.op === 'SCN' && last?.t === 'name' ? o : null;
+      if (st.stroke) unused.add(o);
+    } else if (o.op === 'gs') {
+      if (last?.t === 'name' && isSoftMask(last.value)) { st.masks = [...st.masks, o]; unused.add(o); }
+    } else {
+      const fill = FILL_PAINT.has(o.op), stroke = STROKE_PAINT.has(o.op);
+      if (fill && st.fill) unused.delete(st.fill);
+      if (stroke && st.stroke) unused.delete(st.stroke);
+      if (fill || stroke || o.op === 'sh') for (const m of st.masks) unused.delete(m);
+    }
+  }
+  return unused.size ? ops.filter((o) => !unused.has(o)) : ops;
+}
+
 const PATH_CONSTRUCT = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
 const PATH_PAINT = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'n']);
 const CLIP = new Set(['W', 'W*']);

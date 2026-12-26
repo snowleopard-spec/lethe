@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseContent, serialize, resourceUse, rewriteMarkedContent, bytesToLatin1 } from '../../src/pdf/content';
+import { parseContent, serialize, resourceUse, rewriteMarkedContent, dropUnusedPaint, bytesToLatin1 } from '../../src/pdf/content';
 import { stripJpegMetadata, jpegHasForbiddenSegments } from '../../src/pdf/jpeg';
 
 describe('content lexer', () => {
@@ -42,5 +42,22 @@ describe('JPEG metadata', () => {
     expect([...out.subarray(0, 8)]).toEqual([0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2]);
     expect(out.includes(0xdb)).toBe(true);
     expect(out.length).toBe(jpeg.length - 7 - 5 - 5);
+  });
+});
+
+describe('dropUnusedPaint', () => {
+  const drop = (src: string) => bytesToLatin1(serialize(dropUnusedPaint(parseContent(src), (n) => n === 'Mask'))).trim().replace(/\n/g, ' ');
+  it('drops a pattern or soft mask that nothing is painted with', () => {
+    expect(drop('q /Pattern cs /P1 scn Q')).toBe('q /Pattern cs Q');
+    expect(drop('q /Mask gs 1 0 0 1 5 5 cm Q (a) Tj')).toBe('q 1 0 0 1 5 5 cm Q (a) Tj');
+    expect(drop('/P1 scn 1 0 0 rg 0 0 1 1 re f')).toBe('1 0 0 rg 0 0 1 1 re f'); // replaced before use
+    expect(drop('/P1 scn 0 0 1 1 re S')).toBe('0 0 1 1 re S'); // a stroke does not use the fill
+    expect(drop('/P1 scn 0 0 1 1 re W n')).toBe('0 0 1 1 re W n');
+  });
+  it('keeps one that is used, also inside a nested q, by a form, or by text', () => {
+    for (const src of [
+      '/P1 scn 0 0 1 1 re f', '/P1 scn q 0 0 1 1 re f Q', '/P1 scn q 1 g Q 0 0 1 1 re f', '/P1 SCN 0 0 1 1 re S', '/P1 scn /Fm Do',
+      '/P1 scn (a) Tj', '/Mask gs /Im Do', '/Mask gs /Sh sh', '/Mask gs /Other gs 0 0 1 1 re S', '/Other gs', '0.5 scn',
+    ]) expect(drop(src)).toBe(src);
   });
 });

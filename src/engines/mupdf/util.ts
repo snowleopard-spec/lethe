@@ -191,6 +191,11 @@ export function nameOf(o: mupdf.PDFObject): string | null {
   return r.isName() ? r.asName() : null;
 }
 
+/** Whether `name` in these resources' /ExtGState sets a soft mask (not /SMask /None). */
+export function isSoftMaskIn(resources: mupdf.PDFObject): (name: string) => boolean {
+  return (name) => resources.get('ExtGState').get(name).get('SMask').isDictionary();
+}
+
 export function randomId(): Uint8Array {
   const b = new Uint8Array(16);
   crypto.getRandomValues(b);

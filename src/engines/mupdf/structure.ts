@@ -1,8 +1,8 @@
 // Check C: clean-file structure (§7.4, and the tighter Maximum-mode rules of §7.6).
 
-import { mupdf, allObjects, nameOf, pageObject, streamBytes, timeInto, withStream, type Stats } from './util';
+import { mupdf, allObjects, isSoftMaskIn, nameOf, pageObject, streamBytes, timeInto, withStream, type Stats } from './util';
 import { readPageContents } from './flatten';
-import { parseContent, resourceUse, IMAGE_ONLY_OPS, ContentSyntaxError } from '../../pdf/content';
+import { parseContent, dropUnusedPaint, resourceUse, IMAGE_ONLY_OPS, ContentSyntaxError } from '../../pdf/content';
 import { jpegHasForbiddenSegments, filterNames } from '../../pdf/jpeg';
 import { countPrepared, prepareTexts } from '../../model/normalise';
 import type { GateDetail } from '../../model/types';
@@ -375,7 +375,7 @@ function unusedResources(doc: mupdf.PDFDocument, all: Array<[number, mupdf.PDFOb
   const owner = (content: Uint8Array, res: mupdf.PDFObject, num: number) => {
     if (num > 0) { if (visitedOwners.has(num)) return; visitedOwners.add(num); }
     if (res.isNull()) return;
-    const use = resourceUse(parseContent(content));
+    const use = resourceUse(dropUnusedPaint(parseContent(content), isSoftMaskIn(res)));
     for (const cat of ['Font', 'XObject', 'ExtGState', 'Pattern', 'Shading'] as const) {
       const d = res.get(cat);
       for (const name of use[cat]) {
