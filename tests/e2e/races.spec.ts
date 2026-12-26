@@ -40,3 +40,22 @@ test('marks found while a run is going are never shown as redacted by it', async
   await expect(heading(page)).toHaveText(/Verified/i, { timeout: 60_000 });
   await expect(page.locator('.mark-row')).toHaveCount(3);
 });
+
+test('a new PDF after a save does not inherit "Saved"', async ({ page }) => {
+  await page.addInitScript(() => { (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = { invoke: async () => null }; });
+  await page.goto('/');
+  await open(page, '01-plain.pdf');
+  await find(page, SECRET);
+  await page.getByRole('button', { name: 'Redact & verify' }).click();
+  await expect(heading(page)).toHaveText(/Verified/i, { timeout: 60_000 });
+  const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download' }).click()]);
+  const bytes = fs.statSync((await d.path())!).size;
+  await page.evaluate((n) => (window as unknown as { __letheDownloadDone: (r: unknown) => void }).__letheDownloadDone({ ok: true, name: '01-plain_redacted.pdf', bytes: n }), bytes);
+  await expect(page.locator('.notice.ok')).toBeVisible();
+  await open(page, '22-duplicate.pdf');
+  await find(page, SECRET);
+  await page.getByRole('button', { name: 'Redact & verify' }).click();
+  await expect(heading(page)).toHaveText(/Verified/i, { timeout: 60_000 });
+  await expect(page.locator('.notice.ok')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Download', exact: true })).toBeVisible();
+});

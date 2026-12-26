@@ -273,6 +273,8 @@ export class App {
     this.leftOut = [];
     this.accepted = false;
     this.acceptedFailures.clear();
+    this.save = null;
+    window.clearTimeout(this.saveTimer);
     this.page = 0;
     this.zoom = 1;
     this.maximum = false; // not persisted (§4.4)
