@@ -3,6 +3,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
+import * as mupdf from 'mupdf';
 
 const FIX = path.resolve('tests/fixtures');
 const SECRET = 'SECRET-7Q4X';
@@ -39,6 +40,34 @@ test('marks found while a run is going are never shown as redacted by it', async
   await page.getByRole('button', { name: 'Redact & verify' }).click();
   await expect(heading(page)).toHaveText(/Verified/i, { timeout: 60_000 });
   await expect(page.locator('.mark-row')).toHaveCount(3);
+});
+
+test('a PDF opened while another is still loading: the last one opens, without an error', async ({ page }) => {
+  // The first has many pages, so it is still being prepared when the second is dropped.
+  const big = new mupdf.PDFDocument();
+  const font = big.addSimpleFont(new mupdf.Font('Helvetica'));
+  const text = Array.from({ length: 40 }, (_, i) => `BT /F1 10 Tf 72 ${750 - i * 17} Td (Line ${i} of a long document with ordinary words on it.) Tj ET`).join('\n');
+  for (let i = 0; i < 400; i++) big.insertPage(-1, big.addPage([0, 0, 612, 792], 0, { Font: { F1: font } }, text));
+  const first = Buffer.from(big.saveToBuffer('compress').asUint8Array()).toString('base64');
+  const second = fs.readFileSync(path.join(FIX, '01-plain.pdf')).toString('base64');
+  for (const delay of [20, 400]) { // while the engines start; while the first PDF is prepared
+    await page.goto('/');
+    const errors = await page.evaluate(async ({ files, delay }) => {
+      const seen: string[] = [];
+      new MutationObserver(() => { const t = document.querySelector('.error-text')?.textContent; if (t) seen.push(t); }).observe(document.body, { childList: true, subtree: true });
+      for (const f of files) {
+        const dt = new DataTransfer();
+        dt.items.add(new File([Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))], f.name, { type: 'application/pdf' }));
+        window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, delay));
+      }
+      await new Promise((r) => setTimeout(r, 4000));
+      return seen;
+    }, { files: [{ name: 'big.pdf', data: first }, { name: '01-plain.pdf', data: second }], delay });
+    expect(errors, `delay ${delay}`).toEqual([]);
+    await expect(page.locator('.file-name')).toHaveText('01-plain.pdf');
+    await expect(page.locator('.thumb')).toHaveCount(1);
+  }
 });
 
 test('a new PDF after a save does not inherit "Saved"', async ({ page }) => {

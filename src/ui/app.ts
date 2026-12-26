@@ -118,6 +118,8 @@ export class App {
   private workers: Workers | null = null;
   private doc: Doc | null = null;
   private pendingFile: { name: string; bytes: Uint8Array } | null = null;
+  /** Counts opened files, so a slow read of an earlier one is dropped. */
+  private openSeq = 0;
   private passwordError = false;
   private openError = '';
   private marks: Mark[] = [];
@@ -286,8 +288,11 @@ export class App {
   }
 
   async openFile(file: File): Promise<void> {
-    if (this.phase === 'applying') return;
+    const busy = () => this.phase === 'applying';
+    if (busy()) return;
+    const seq = ++this.openSeq;
     const bytes = new Uint8Array(await timed('read-file', { bytes: file.size }, () => file.arrayBuffer()));
+    if (seq !== this.openSeq || busy()) return; // another file was chosen, or a run started, meanwhile
     this.closeDocument();
     this.pendingFile = { name: file.name, bytes };
     await this.tryOpen();
@@ -296,13 +301,22 @@ export class App {
   private async tryOpen(password?: string): Promise<void> {
     const f = this.pendingFile;
     if (!f) return;
+    /** Another file was opened meanwhile: the document, workers and phase are now that one's. */
+    let opened = false;
+    const superseded = () => !opened && this.pendingFile !== f;
     this.phase = 'opening';
     this.openError = '';
     this.render();
     try {
       const t0 = performance.now();
-      this.workers ??= await timed('workers-start', {}, () => Workers.start());
-      const r = await timed('open', { bytes: f.bytes.length, password: password !== undefined }, () => openDocument(this.workers!.engines, f.bytes, password));
+      if (!this.workers) {
+        const started = await timed('workers-start', {}, () => Workers.start());
+        if (superseded()) { started.terminate(); return; }
+        this.workers = started;
+      }
+      const workers = this.workers;
+      const r = await timed('open', { bytes: f.bytes.length, password: password !== undefined }, () => openDocument(workers.engines, f.bytes, password));
+      if (superseded()) return;
       if (!r.ok) {
         log('needs-password', { retry: password !== undefined });
         this.passwordError = password !== undefined;
@@ -310,9 +324,11 @@ export class App {
         this.render();
         return;
       }
-      const pages = await this.workers.engines.mupdf.pageInfos('working');
+      const pages = await workers.engines.mupdf.pageInfos('working');
+      if (superseded()) return;
       if (!pages.length) throw new Error('This PDF has no pages.');
       this.doc = { name: f.name, working: r.working, pages, info: r.info };
+      opened = true;
       this.mupdfRuns = 0;
       log('opened', {
         ms: Math.round(performance.now() - t0), pages: pages.length, bytes: f.bytes.length, workingBytes: r.working.length,
@@ -326,9 +342,9 @@ export class App {
       void this.renderThumbs();
       // Warm the verifier engines (pdf.js starts cold): their text of the working copy is
       // cached for the gate's "before" counts, so the first Redact & verify isn't slower.
-      const w = this.workers;
-      void timed('warm', {}, () => Promise.all([w.engines.pdfjs.pageTexts('working'), w.engines.pdfium.pageTexts('working')])).catch(() => {});
+      void timed('warm', {}, () => Promise.all([workers.engines.pdfjs.pageTexts('working'), workers.engines.pdfium.pageTexts('working')])).catch(() => {});
     } catch (e) {
+      if (superseded()) return;
       this.closeDocument();
       this.pendingFile = null;
       this.phase = 'empty';
