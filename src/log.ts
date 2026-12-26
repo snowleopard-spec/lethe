@@ -12,6 +12,7 @@ type Invoke = (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
 
 const session = Math.random().toString(36).slice(2, 8);
 const queue: string[] = [];
+const LINES_PER_CALL = 200;
 let timer: number | undefined;
 
 function invoker(): Invoke | null {
@@ -19,9 +20,13 @@ function invoker(): Invoke | null {
   return w.__TAURI_INTERNALS__?.invoke ?? null;
 }
 
-/** Replace quoted text (where gate and error messages put document text) with its length. */
+/**
+ * Replace quoted text (where gate and error messages put document text) with its length: from
+ * the first quote to the last, because the document text can contain quotes itself.
+ */
 export function scrub(s: string): string {
-  return s.replace(/"[^"]*"|“[^”]*”|'[^']*'/g, (m) => `"<${[...m].length - 2} chars>"`).slice(0, 300);
+  const len = (m: string) => `"<${[...m].length - 2} chars>"`;
+  return s.replace(/".*"/s, len).replace(/“.*”/s, len).replace(/'.*'/s, len).slice(0, 300);
 }
 
 export function log(event: string, fields: Fields = {}): void {
@@ -50,7 +55,11 @@ function flush(): Promise<void> {
   const inv = invoker();
   const lines = queue.splice(0, queue.length);
   if (!inv || !lines.length) return Promise.resolve();
-  return inv('log_append', { lines }).then(() => undefined, () => { /* logging must never break the app */ });
+  // `log_append` keeps at most LINES_PER_CALL lines of a call (src-tauri/src/log.rs). The calls
+  // are made at once, so all are sent before the page goes away.
+  const calls: Array<Promise<unknown>> = [];
+  for (let i = 0; i < lines.length; i += LINES_PER_CALL) calls.push(inv('log_append', { lines: lines.slice(i, i + LINES_PER_CALL) }));
+  return Promise.all(calls).then(() => undefined, () => { /* logging must never break the app */ });
 }
 
 /** Lethe.app only: the Save log button exists. */
