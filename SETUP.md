@@ -143,15 +143,16 @@ For reference: the script runs these steps for you.
      app was signed on `pygolab`.
    - **One executable,** `Contents/MacOS/Lethe`: no hidden extra programs.
    - **No nested code:** no apps, helpers, services or libraries inside the bundle.
-   - **Exactly four permissions,** all `true`:
+   - **Exactly five permissions:**
      - `app-sandbox`: the app runs in the macOS App Sandbox;
      - `network.client`: needed by Apple's web view to load anything at all, even the
        app's own pages; Lethe blocks the network itself (see below);
      - `files.user-selected.read-only`: it can read only the PDF you open or drop;
-     - `files.downloads.read-write`: it can save the redacted copy to Downloads.
+     - `files.downloads.read-write`: it can save the redacted copy to Downloads;
+     - `temporary-exception.files.absolute-path.read-write`, for exactly one folder,
+       `/Users/Shared/Lethe-logs/`: it can save its log there.
 
-     Anything else, such as `network.server` or a `temporary-exception` key, stops the
-     install.
+     Anything else, such as `network.server` or any other folder, stops the install.
 3. **Show** the version and the CDHash (the app's fingerprint). You can compare the
    CDHash with the one `publish-local.sh` printed on `pygolab`; it only catches a
    half-finished or wrong copy.
