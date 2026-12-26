@@ -2,6 +2,7 @@
 
 import { mupdf, pageChars, renderPage, timeInto, type Stats } from './util';
 import { unchangedPages } from './samepage';
+import { patternUnder } from './patterns';
 import type { Char, GateDetail, Matrix, PdfQuad } from '../../model/types';
 import { groupByPage, type MarkRegion } from '../../model/regions';
 import { apply, invert, quadBBox, quadCenter, quadsIntersect, rectToQuad, insideDistance } from '../../model/geometry';
@@ -69,10 +70,22 @@ function uniformUnder(pm: mupdf.Pixmap, ctm: Matrix, q: PdfQuad): { ok: boolean;
   return { ok: true, pixels: count };
 }
 
-/** B2: decode every image drawn under a mark, from the output file, and test its pixels. */
+/** B2: a pattern fill with text or a picture in it is painted under a mark (patterns.ts). */
+export const PATTERN_MESSAGE = (page: number) => `Page ${page + 1}: a patterned fill with text or a picture extends beyond your box. Enlarge it or use Maximum mode.`;
+export const PATTERN_TEXT_MESSAGE = (page: number) => `Page ${page + 1}: a patterned fill with text or a picture behind the marked text remains. Box it or use Maximum mode.`;
+
+/**
+ * B2: decode every image drawn under a mark, from the output file, and test its pixels; and
+ * fail a mark over a pattern fill that holds text or a picture.
+ */
 export function checkB2(doc: mupdf.PDFDocument, regions: MarkRegion[]): GateDetail[] {
   const out: GateDetail[] = [];
   for (const [page, list] of byPage(regions)) {
+    const inPattern = patternUnder(doc, page);
+    for (const reg of list) {
+      const q = reg.box.find(inPattern);
+      if (q) out.push({ page, markId: reg.markId, engine: 'mupdf', region: quadBBox(q), message: reg.kind === 'text' ? PATTERN_TEXT_MESSAGE(page) : PATTERN_MESSAGE(page) });
+    }
     const p = doc.loadPage(page);
     const test = (image: mupdf.Image, ctm: Matrix, what: string) => {
       const place = unitQuad(ctm);

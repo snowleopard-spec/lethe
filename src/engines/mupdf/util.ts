@@ -8,6 +8,9 @@ export type { Raster };
 
 export { mupdf };
 
+/** For getBounds() of a fill: exact bounds (a zero-width stroke widens them by its miter, 10 pt). The library accepts null; its types do not. */
+export const NO_STROKE = null as unknown as mupdf.StrokeState;
+
 // MuPDF.js: `get()` of a missing key returns the shared PDFObject.Null, whose resolve() throws
 // (it has no document). Make resolve() of a null object return the null itself.
 {
