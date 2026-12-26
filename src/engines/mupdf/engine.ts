@@ -6,6 +6,7 @@ import { flatten, type OpenInfo } from './flatten';
 import { applyStage, cleanStage, rasterise, type RedactFaults, type RasterFaults } from './redact';
 import { checkB1, checkB2, checkB3, checkE, checkD } from './checks';
 import { checkStructure } from './structure';
+import { contentOutside } from './outside';
 import type { Char, GateDetail, Mark, PageInfo, PdfQuad, SearchListEntry, Word } from '../../model/types';
 import { groupByPage, markRegions, type MarkRegion } from '../../model/regions';
 import { countPrepared, matchSourcesPrepared, normalise, preparePage, type PreparedPage } from '../../model/normalise';
@@ -124,6 +125,11 @@ export class MupdfEngine {
     try {
       const r = flatten(original, password);
       this.load('working', r.working);
+      const d = this.open('working');
+      for (let i = 0; i < r.info.pageCount; i++) {
+        // For a notice only: a page MuPDF cannot trace must not stop the file from opening.
+        try { if (contentOutside(d, i)) r.info.outsidePages++; } catch { /* not counted */ }
+      }
       return { working: r.working.slice(), info: r.info };
     } catch (e) {
       if (e instanceof NeedsPasswordError) return { error: 'needs-password' };

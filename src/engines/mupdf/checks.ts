@@ -119,7 +119,7 @@ export function checkB2(doc: mupdf.PDFDocument, regions: MarkRegion[]): GateDeta
 
 type Seg = { kind: 'line' | 'curve'; x0: number; y0: number; x1: number; y1: number };
 
-function subpaths(path: mupdf.Path, ctm: Matrix, implicitClose = false): Seg[][] {
+export function subpaths(path: mupdf.Path, ctm: Matrix, implicitClose = false): Seg[][] {
   const subs: Seg[][] = [];
   let cur: Seg[] = [];
   let sx = 0, sy = 0, cx = 0, cy = 0;

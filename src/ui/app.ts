@@ -332,7 +332,7 @@ export class App {
       this.mupdfRuns = 0;
       log('opened', {
         ms: Math.round(performance.now() - t0), pages: pages.length, bytes: f.bytes.length, workingBytes: r.working.length,
-        encrypted: r.info.encrypted, signed: r.info.signed, hiddenRemoved: r.info.hiddenContentRemoved,
+        encrypted: r.info.encrypted, signed: r.info.signed, hiddenRemoved: r.info.hiddenContentRemoved, outsidePages: r.info.outsidePages,
         sizes: [...new Set(pages.map((p) => `${Math.round(p.width)}x${Math.round(p.height)}`))].join(' '),
       });
       this.pendingFile = null;
@@ -1068,6 +1068,8 @@ export class App {
     if (this.doc?.info.signed) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14), 'Signed PDF: redacting removes the signatures.'));
     if (this.doc?.info.encrypted) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('lock', 14), 'The redacted copy is saved without a password.'));
     if (this.doc && this.doc.info.hiddenContentRemoved > 0) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14), `Hidden layers removed (${this.doc.info.hiddenContentRemoved}).`));
+    const outside = this.doc?.info.outsidePages ?? 0;
+    if (outside > 0) scroll.append(h('p', { class: 'notice', role: 'note' }, icon('alert', 14), `Content outside the visible area on ${outside} page${outside > 1 ? 's' : ''} stays in the file. Maximum mode removes it.`));
     if (!count) scroll.append(h('p', { class: 'empty-list' }, this.doc ? (this.tool === 'text' ? 'Drag across words, draw a box, or Find & mark all.' : 'Drag a box over anything to remove it.') : 'Open a PDF to start.'));
     scroll.append(this.marksList());
     this.panel.append(scroll);

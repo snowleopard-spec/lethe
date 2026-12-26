@@ -575,3 +575,20 @@ test('Lethe.app confirms the save: saved, wrong size, and no answer', async ({ p
   expect(dd.map((l) => [l.ok, l.sizeOk ?? null, l.suffix ?? null, l.why ?? null])).toEqual([[true, true, 1, null], [true, false, 2, null], [false, null, null, 'timeout']]);
   expect(lines.join('\n')).not.toMatch(/01-plain|\.pdf/);
 });
+
+test('content outside the visible page area is announced on opening; an ordinary PDF has no notice', async ({ page }) => {
+  const d = new mupdf.PDFDocument();
+  const F1 = d.addSimpleFont(new mupdf.Font('Helvetica'));
+  for (let i = 0; i < 2; i++) {
+    const p = d.addPage([0, 0, 612, 792], 0, { Font: { F1 } }, 'BT /F1 12 Tf 72 700 Td (visible) Tj ET BT /F1 12 Tf 72 50 Td (cropped away) Tj ET');
+    p.put('CropBox', [0, 100, 612, 792]);
+    d.insertPage(-1, p);
+  }
+  await page.goto('/');
+  await page.setInputFiles('input[type=file]', { name: 'cropped.pdf', mimeType: 'application/pdf', buffer: Buffer.from(d.saveToBuffer('compress').asUint8Array()) });
+  await expect(page.locator('.notice')).toHaveText('Content outside the visible area on 2 pages stays in the file. Maximum mode removes it.');
+  await page.setInputFiles('input[type=file]', path.join(FIX, '01-plain.pdf'));
+  await expect(page.locator('.file-name')).toHaveText('01-plain.pdf');
+  await page.waitForSelector('.page canvas.render');
+  await expect(page.locator('.notice')).toHaveCount(0);
+});

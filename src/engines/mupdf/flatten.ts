@@ -13,6 +13,8 @@ export type OpenInfo = {
   encrypted: boolean;
   signed: boolean;
   hiddenContentRemoved: number;
+  /** Pages with content outside their visible area (outside.ts): kept, but the user is told. */
+  outsidePages: number;
 };
 
 export function readPageContents(page: mupdf.PDFObject): Uint8Array {
@@ -209,7 +211,7 @@ export function flatten(original: Uint8Array, password?: string): { working: Uin
   root.delete('OCProperties');
 
   const working = save(doc, 'garbage=4,compress,encrypt=none');
-  const info: OpenInfo = { pageCount: doc.countPages(), encrypted, signed, hiddenContentRemoved: removed };
+  const info: OpenInfo = { pageCount: doc.countPages(), encrypted, signed, hiddenContentRemoved: removed, outsidePages: 0 };
   doc.destroy?.();
   return { working, info };
 }
